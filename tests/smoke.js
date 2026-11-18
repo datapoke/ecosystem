@@ -32,7 +32,16 @@ try {
 		ws.send(JSON.stringify({ id, method, params }));
 	});
 	const page = async (expression) => (await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true })).result.result.value;
-	const set = (key, value) => page(`(() => { const i = document.getElementById('${key}'); i.value = '${value}'; i.dispatchEvent(new Event('change')); })()`);
+	// A choice setting opens its menu and picks; any other takes the value and a change event.
+	const set = (key, value) => page(`(() => {
+		const i = document.getElementById('${key}');
+		if (i.tagName === 'BUTTON') {
+			i.click();
+			return document.querySelector('#${key}Menu [data-name="${value}"]').click();
+		}
+		i.value = '${value}';
+		i.dispatchEvent(new Event('change'));
+	})()`);
 	const readout = () => page(`document.getElementById('readout').textContent`);
 	const tick = (key) => page(`(() => { const i = document.getElementById('${key}'); i.checked = !i.checked; i.dispatchEvent(new Event('change')); })()`);
 	const stored = (key = 'ecosystem.breeding.e=m*a') => page(`localStorage.getItem('${key}')`);
@@ -151,12 +160,27 @@ try {
 	const spawned = await numbers();
 	check(Object.keys(kept).some((id) => spawned[id] !== kept[id]), 'restart while breeding starts a new genome');
 	await tick('breed');
-	const options = () => page(`[...document.getElementById('preset').options].map((o) => o.value)`);
+	const options = () => page(`[...document.querySelectorAll('#presetMenu [data-name]')].map((b) => b.dataset.name)`);
+	const choose = (name, chooser = 'preset') => page(`(() => {
+		document.getElementById('${chooser}').click();
+		document.querySelector('#${chooser}Menu [data-name="${name}"]').click();
+	})()`);
 	const click = (id) => page(`document.getElementById('${id}').click()`);
+	// The look's menu opens directly under its button, and stays there.
+	await click('look');
+	const under = () => page(`(() => {
+		const [b, m] = ['look', 'lookMenu'].map((id) => document.getElementById(id).getBoundingClientRect());
+		return Math.abs(m.left - b.left) < 1 && m.top >= b.bottom && m.top - b.bottom < 6;
+	})()`);
+	check(await under(), 'the look preset menu opens under its button');
+	await sleep(1000);
+	check(await under() && !(await page(`document.getElementById('lookMenu').hidden`)), 'the look preset menu stays under its button');
+	await page(`document.body.dispatchEvent(new MouseEvent('click', { bubbles: true }))`);
+	check(await page(`document.getElementById('lookMenu').hidden`), 'a click elsewhere closes the look preset menu');
 	await set('radius', 61);
-	await set('preset', 'Default');
-	check(await value('radius') === '128' && await value('presetName') === 'Default' && await value('preset') === '',
-		'choosing a built-in preset applies it and names it');
+	await choose('Default');
+	check(await value('radius') === '128' && await value('presetName') === 'Default' && await page(`document.getElementById('presetMenu').hidden`),
+		'choosing a built-in preset applies it, names it and closes the menu');
 	await set('radius', 77);
 	await set('animalMaxAge', 157);
 	await page(`document.getElementById('presetName').value = 'Smoke test'`);
@@ -164,7 +188,7 @@ try {
 	await send('Page.reload');
 	await sleep(3000);
 	check((await options()).includes('Smoke test'), 'a saved preset survives a reload');
-	await set('preset', 'Smoke test');
+	await choose('Smoke test');
 	check(await value('radius') === '77' && await value('animalMaxAge') === '157', 'a saved preset applies every setting it saved');
 	await click('presetDelete');
 	check(!(await options()).includes('Smoke test') && !(await stored('ecosystem.presets.e=m*a')).includes('Smoke test'), 'a saved preset deletes');

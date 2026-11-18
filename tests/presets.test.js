@@ -4,9 +4,9 @@ import { loadCore } from './harness.js';
 const core = await loadCore();
 const { simulation: SIM, look: LOOK } = core.PRESET_IDS;
 
-Deno.test('presets: simulation presets cover every setting but the look, model, breed flag and locks; look presets cover the look', () => {
+Deno.test('presets: simulation presets cover every setting but the look, model, breed flag and locks; look presets cover the look but its hue shift', () => {
 	const rendering = core.SETTINGS.filter((s) => s.group === 'Rendering').map((s) => s.id);
-	assertEquals(LOOK, rendering);
+	assertEquals(LOOK, rendering.filter((id) => id !== 'hueShift'));
 	assertEquals(SIM, core.SETTINGS.map((s) => s.id).filter((id) => !rendering.includes(id) && id !== 'model' && id !== 'breed'));
 });
 

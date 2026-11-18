@@ -30,6 +30,7 @@ Deno.test('snapshot: a run saved under another organism layout is not resumed', 
 	const snap = await sim.snapshot();
 	assertEquals(core.resumable(snap), snap);
 	assertEquals(core.resumable({ ...snap, layout: 'struct Org {}' }), null);
+	assertEquals(core.resumable({ ...snap, hueOffset: undefined }), null);
 	assertEquals(core.resumable({ frame: 9, seed: 1, species: snap.species }), null);
 	assertEquals(core.resumable(undefined), null);
 });

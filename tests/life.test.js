@@ -492,18 +492,38 @@ Deno.test('chase: a hungry predator gives up after its chase limit and roams one
 	assertEquals(await chased([1, 4, 5, 21, 40, 41]), [40, 40, NONE, NONE, NONE, 40]);
 });
 
+// Offset 110: plant 10, animal 120, predator 230.
+const chain = () => [[plant([50, 50])], [animal([150, 50], { age: 5 })], [animal([250, 50], { hue: 230, age: 5 })]];
+const hues = async (sim) => (await readOrgs(core, device, sim)).filter((_, i) => [0, 40, 70].includes(i)).map((o) => o.hue);
+
 Deno.test('hue: changing the food hue offset moves plants down and predators up by the change, animals staying, mid-run', async () => {
-	// Offset 110: plant 10, animal 120, predator 230. At 170, plants move to 310 and predators to 290.
-	const sim = await simWith(core, device, SETTINGS, [[plant([50, 50])], [animal([150, 50], { age: 5 })], [animal([250, 50], { hue: 230, age: 5 })]]);
+	const sim = await simWith(core, device, SETTINGS, chain());
 	await run(device, sim, ['grid'], 3);
-	sim.rehue(60);
+	sim.values = { ...sim.values, foodHueOffset: 170 };
 	await run(device, sim, ['grid']);
-	const orgs = await readOrgs(core, device, sim);
-	assertEquals([orgs[0].hue, orgs[40].hue, orgs[70].hue, sim.frame], [310, 120, 290, 4]);
-	sim.rehue(-60);
+	assertEquals([...await hues(sim), sim.frame], [310, 120, 290, 4]);
+	sim.values = { ...sim.values, foodHueOffset: 110 };
 	await run(device, sim, ['grid']);
-	const back = await readOrgs(core, device, sim);
-	assertEquals([back[0].hue, back[40].hue, back[70].hue], [10, 120, 230]);
+	assertEquals(await hues(sim), [10, 120, 230]);
+});
+
+Deno.test('hue: a restart seeds hues for its own offset and shifts them no further', async () => {
+	const sim = await simWith(core, device, SETTINGS, chain());
+	await run(device, sim, ['grid']);
+	sim.restart({ ...sim.values, foodHueOffset: 170 }, sim.world, chain());
+	await run(device, sim, ['grid']);
+	assertEquals(await hues(sim), [10, 120, 230]);
+});
+
+Deno.test('hue: a run saved before its hues caught up with a new offset catches up when resumed', async () => {
+	const sim = await simWith(core, device, SETTINGS, chain());
+	await run(device, sim, ['grid']);
+	sim.values = { ...sim.values, foodHueOffset: 170 };
+	const copy = new core.Sim(device);
+	await copy.check();
+	copy.resume(sim.values, sim.world, await sim.snapshot());
+	await run(device, copy, ['grid']);
+	assertEquals(await hues(copy), [310, 120, 290]);
 });
 
 Deno.test('chase: a meal starts the chase count afresh', async () => {

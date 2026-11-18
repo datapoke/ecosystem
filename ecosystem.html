@@ -11,12 +11,12 @@
 	/* The panel floats over the trails; each species column wears its trail colour. */
 	:root {
 		--ink: #e4e7df; --dim: #8f978c; --rule: rgba(228, 231, 223, 0.14); --field: rgba(228, 231, 223, 0.07);
-		--plant: #9dc46a; --animal: #e9c35b; --predator: #62c4c3;
+		--plant: #9dc46a; --animal: #e9c35b; --predator: #62c4c3; --field-width: 88px;
 	}
 	html, body { margin: 0; height: 100%; background: black; overflow: hidden; }
 	canvas { display: block; width: 100vw; height: 100vh; }
 	#panel { display: none; position: fixed; top: 0; left: 0; box-sizing: border-box; width: min(640px, 100vw); max-height: 100vh;
-		overflow: auto; padding: 14px 16px 18px; color: var(--ink); background: rgba(5, 8, 7, 0.8);
+		overflow: auto; padding: 14px 16px 18px; color: var(--ink); background: rgba(5, 8, 7, 0.8); color-scheme: dark;
 		-webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); border-right: 1px solid var(--rule);
 		font: 14px/1.35 'Barlow Semi Condensed', system-ui, sans-serif; font-variant-numeric: tabular-nums; }
 	#panel.open { display: block; }
@@ -26,16 +26,19 @@
 	#panel .pairs { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); column-gap: 20px; }
 	#panel label { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin: 2px 0; color: var(--dim); }
 	#panel .control { display: inline-flex; align-items: center; gap: 4px; }
-	#panel input, #panel select, #panel button { font: inherit; color: var(--ink); }
-	#panel input[type=number], #panel input[type=text], #panel select {
+	#panel input, #panel button { font: inherit; color: var(--ink); }
+	#panel input[type=number], #panel input[type=text] {
 		box-sizing: border-box; padding: 2px 6px; background: var(--field); border: 1px solid transparent;
 		border-bottom-color: var(--rule); border-radius: 3px; }
-	#panel input[type=number] { width: 88px; padding-right: 3px; text-align: right; }
-	#panel input[type=number]::-webkit-inner-spin-button { margin-left: 6px; }
+	/* The page draws its own stepper, so the gap before it is the same in every browser. */
+	#panel input[type=number] { width: var(--field-width); padding-right: 20px; text-align: right; appearance: textfield; }
+	#panel input[type=number]::-webkit-inner-spin-button, #panel input[type=number]::-webkit-outer-spin-button { appearance: none; margin: 0; }
+	#panel .field { position: relative; display: inline-flex; }
+	#panel .stepper { position: absolute; top: 3px; right: 3px; bottom: 3px; display: flex; flex-direction: column; width: 11px; }
+	#panel .stepper button { flex: 1; padding: 0; border: 0; border-radius: 2px; color: var(--dim); font-size: 7px; line-height: 1; }
+	#panel .stepper button:hover { color: var(--ink); background: var(--field); }
 	#panel input[type=range] { width: 130px; accent-color: var(--ink); }
 	#panel output { min-width: 4ch; text-align: right; color: var(--ink); }
-	#panel select { width: 96px; }
-	#panel select option { color: black; }
 	#panel button { padding: 3px 10px; background: none; border: 1px solid var(--rule); border-radius: 3px; cursor: pointer; }
 	#panel button:hover { border-color: var(--dim); }
 	#panel :focus-visible { outline: 2px solid var(--ink); outline-offset: 1px; }
@@ -46,7 +49,17 @@
 	#panel .lock[aria-pressed=false] .shackle { transform: rotate(40deg); }
 	#panel .bar { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 10px; }
 	#panel .bar input { flex: 1; min-width: 8em; }
-	#panel .bar select { width: auto; }
+	#panel .chooser { position: relative; }
+	/* A chooser keeps the look of a closed dropdown; only its menu is the page's own. */
+	#panel .choose { box-sizing: border-box; max-width: 100%; padding: 2px 22px 2px 6px; overflow: hidden; text-align: left;
+		text-overflow: ellipsis; white-space: nowrap; border: 1px solid transparent; border-bottom-color: var(--rule); border-radius: 3px;
+		background: var(--field) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%238f978c' stroke-width='1.5'/%3E%3C/svg%3E") no-repeat right 7px center / 9px 6px; }
+	#panel .choose:hover { border-color: transparent; border-bottom-color: var(--dim); }
+	#panel .control .choose { width: var(--field-width); }
+	#panel .menu { position: absolute; z-index: 1; top: calc(100% + 2px); left: 0; min-width: 100%; box-sizing: border-box;
+		margin: 0; padding: 3px; list-style: none; background: rgb(14, 18, 17); border: 1px solid var(--rule); border-radius: 3px; }
+	#panel .menu button { display: block; width: 100%; padding: 3px 8px; border: 0; text-align: left; white-space: nowrap; }
+	#panel .menu button:hover, #panel .menu button:focus-visible { background: var(--field); outline: none; }
 	#panel .table { overflow-x: auto; }
 	#panel table { width: 100%; border-collapse: collapse; }
 	#panel th { padding: 2px 4px 5px; font-weight: 600; text-align: right; color: var(--tint); border-bottom: 2px solid var(--tint); }
@@ -70,7 +83,6 @@
 <div id="panel">
 	<div id="readout"></div>
 	<div class="bar"><button id="reset" type="button">Reset to defaults</button><button id="restart" type="button">Restart run</button><button id="resetBreeding" type="button">Reset breeding</button></div>
-	<div class="bar"><select id="preset" aria-label="Simulation preset"></select><input id="presetName" type="text" placeholder="Simulation preset name"><button id="presetSave" type="button">Save</button><button id="presetDelete" type="button">Delete</button></div>
 	<form id="settings"></form>
 </div>
 <div id="overlay" hidden><pre></pre><button type="button" hidden onclick="location.reload()">Reload</button></div>
@@ -263,8 +275,8 @@ const consumer = ({ prefix, group }, k) => CONSUMER.map(({ suffix, def, breed, .
 }));
 
 /**
- * Every setting, in panel order. `apply` says what a change does: live (next frame, the default),
- * restart (a new run), resize (new render buffers) or rehue (plant and predator hues follow the food offset).
+ * Every setting, in panel order. `apply` says what a change does:
+ * live (next frame, the default), restart (a new run) or resize (new render buffers).
  * A `dial` shows as a slider.
  * A `step` of 1 makes a setting a whole number. `breed` bounds what breeding may pick,
  * and `unlocked` lets breeding pick it by default.
@@ -294,7 +306,7 @@ export const SETTINGS = [
 	{ id: 'startSize', group: 'Evolution', label: 'Start size', def: 1, apply: 'restart', min: 0.1, step: 0.1, breed: [0.1, 10] },
 	{ id: 'minSize', group: 'Evolution', label: 'Min size', def: 0.1, min: 0.1, step: 0.1, breed: [0.1, 1.1] },
 	{ id: 'maxSize', group: 'Evolution', label: 'Max size', def: 1.1, min: 0.1, step: 0.1, breed: [1.1, 10] },
-	{ id: 'foodHueOffset', group: 'Evolution', label: 'Food hue offset (°)', def: 120, apply: 'rehue', options: [120, 180] },
+	{ id: 'foodHueOffset', group: 'Evolution', label: 'Food hue offset (°)', def: 120, options: [120, 180] },
 	{ id: 'breed', group: 'Breeding', label: 'Breed settings', def: false },
 	{ id: 'resolution', group: 'Rendering', label: 'Resolution', def: 1, apply: 'resize', min: 0.1, max: 1, step: 0.1, breed: [0.1, 1] },
 	{ id: 'fade', group: 'Rendering', label: 'Fade', def: 0.05, min: 0, max: 1, step: 0.001, breed: [0.001, 0.1] },
@@ -567,12 +579,12 @@ export const PRESETS = {
 	'Default': {},
 };
 
-const LOOK_IDS = SETTINGS.filter((s) => s.group === 'Rendering').map((s) => s.id);
+const RENDERING_IDS = SETTINGS.filter((s) => s.group === 'Rendering').map((s) => s.id);
 
-/** The settings each kind of preset covers: the look, or the simulation without its model and breed flag. */
+/** The settings each kind of preset covers: the look without its hue shift, or the simulation without its model and breed flag. */
 export const PRESET_IDS = {
-	simulation: SETTINGS.map((s) => s.id).filter((id) => !LOOK_IDS.includes(id) && id !== 'model' && id !== 'breed'),
-	look: LOOK_IDS,
+	simulation: SETTINGS.map((s) => s.id).filter((id) => !RENDERING_IDS.includes(id) && id !== 'model' && id !== 'breed'),
+	look: RENDERING_IDS.filter((id) => id !== 'hueShift'),
 };
 
 /** Where the look presets are kept: the look belongs to neither model. */
@@ -1479,10 +1491,10 @@ export function seedPopulation(v, world, random = Math.random) {
 
 const BLANK_ORG = { ...ORG.zero, focus: NONE };
 
-/** `saved` when its organisms are packed in today's layout, otherwise null. */
+/** `saved` when its organisms are packed in today's layout and it records their food hue offset, otherwise null. */
 export function resumable(saved) {
 	if (!saved) return null;
-	if (saved.layout === ORG.wgsl) return saved;
+	if (saved.layout === ORG.wgsl && saved.hueOffset !== undefined) return saved;
 	console.warn('The saved simulation packs organisms in another layout; starting a new run.');
 	return null;
 }
@@ -1538,6 +1550,8 @@ export class Sim {
 		this.rows = rows;
 		this.total = total;
 		this.frame = 0;
+		// The food hue offset the organisms' hues are laid out for.
+		this.hueOffset = values.foodHueOffset;
 		for (const b of ['orgs', 'locks', 'free', 'births', 'deaths', 'rank', 'sorted']) this[b]?.destroy();
 		this.orgs = this.buffer(total * ORG.size);
 		this.locks = this.buffer(total * LOCK_WORDS * 4);
@@ -1568,7 +1582,7 @@ export class Sim {
 
 	/** The run so far: its frame, its seed, and each species' live organisms packed back to back in `layout`. */
 	async snapshot() {
-		const { device, orgs, frame, seed, rows } = this;
+		const { device, orgs, frame, seed, rows, hueOffset } = this;
 		const staging = device.createBuffer({ size: orgs.size, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
 		const encoder = device.createCommandEncoder();
 		encoder.copyBufferToBuffer(orgs, 0, staging, 0, orgs.size);
@@ -1585,25 +1599,21 @@ export class Sim {
 			return live.slice(0, ORG.size * n).buffer;
 		});
 		staging.destroy();
-		return { frame, seed, species, layout: ORG.wgsl };
+		return { frame, seed, hueOffset, species, layout: ORG.wgsl };
 	}
 
 	/** Continue the run `snapshot` holds; foci are forgotten, since slots move. */
-	resume(values, world, { frame, seed, species }) {
+	resume(values, world, { frame, seed, hueOffset, species }) {
 		this.seed = seed;
 		this.restart(values, world, species.map((bytes) => {
 			const view = new DataView(bytes);
 			return Array.from({ length: bytes.byteLength / ORG.size }, (_, k) => ({ ...ORG.unpack(view, k * ORG.size), focus: NONE }));
 		}));
 		this.frame = frame;
+		this.hueOffset = hueOffset;
 	}
 
 	/** New world size: rebuild the grid buffers, which hold no state between frames. */
-	/** Shift plant hues down and predator hues up by `delta`° on the next step, as the food offset grows by it. */
-	rehue(delta) {
-		this.rehueBy = (this.rehueBy ?? 0) + delta;
-	}
-
 	resize(world) {
 		const next = world.map((d) => Math.max(1, d));
 		this.rewrap ||= Boolean(this.world) && (next[0] < this.world[0] || next[1] < this.world[1]);
@@ -1625,7 +1635,10 @@ export class Sim {
 
 	/** Encode one frame's passes; `passes` selects a subset for tests. */
 	step(encoder, passes = PASSES) {
-		const p = { ...paramsFor(this.values, this.world, this.frame, this.seed), rehue: this.rehueBy ?? 0 };
+		const p = paramsFor(this.values, this.world, this.frame, this.seed);
+		// Hues catch up with a changed food offset in this step's rehue pass.
+		p.rehue = p.food_offset - this.hueOffset;
+		this.hueOffset = p.food_offset;
 		this.device.queue.writeBuffer(this.uniform, 0, PARAMS.bytes(p));
 		this.frame++;
 		this.params = p;
@@ -1643,7 +1656,6 @@ export class Sim {
 		if (this.rewrap) run('rewrap', perWG(p.total));
 		this.rewrap = false;
 		if (p.rehue) run('rehue', perWG(p.total));
-		this.rehueBy = 0;
 		if (passes.includes('grid')) {
 			run('gridCount', perWG(p.total));
 			run('scanBlocks', Math.ceil(n / TILE));
@@ -2091,12 +2103,18 @@ class App {
 		this.dials = new Map();
 		// Each element shown only while the running model has one of its settings.
 		this.shown = [];
+		// The look keeps its own presets, apart from the models' simulation presets.
+		this.looks = readStore(this.dom.storage, LOOKS_KEY) ?? {};
+		const [lookBar] = this.presetBar('look', 'Look', PRESET_IDS.look, () => this.looks, (next) => {
+			this.looks = next;
+			writeStore(this.dom.storage, LOOKS_KEY, next);
+		});
 		const groups = new Map();
 		for (const s of SETTINGS) {
 			if (groups.has(s.group) || SPECIES_GROUPS.includes(s.group)) continue;
 			const fieldset = this.fieldset(s.group);
 			const pairs = Object.assign(document.createElement('div'), { className: 'pairs' });
-			if (s.group === 'Rendering') fieldset.append(this.lookBar());
+			if (s.group === 'Rendering') fieldset.append(lookBar);
 			fieldset.append(pairs);
 			groups.set(s.group, pairs);
 			form.append(fieldset);
@@ -2124,10 +2142,12 @@ class App {
 			if (this.values.breed) this.apply(this.breeder.spawn(this.values));
 			this.restart();
 		});
-		this.listPresets = this.presetBar(this.dom, PRESET_IDS.simulation, () => this.presets, (next) => {
+		const [simulationBar, listPresets] = this.presetBar('preset', 'Simulation', PRESET_IDS.simulation, () => this.presets, (next) => {
 			this.presets = next;
 			writeStore(this.dom.storage, this.keys.presets, next);
 		});
+		this.listPresets = listPresets;
+		this.dom.form.before(simulationBar);
 		this.showValues();
 	}
 
@@ -2153,8 +2173,10 @@ class App {
 				const td = Object.assign(tr.insertCell(), { className: key });
 				const s = cells[key];
 				if (!s) continue;
-				td.append(this.control(s, `${SPECIES[key]}: ${label}`));
-				this.shown.push([td, [s]]);
+				// The control hides, not its cell, so later cells keep their columns.
+				const control = this.control(s, `${SPECIES[key]}: ${label}`);
+				td.append(control);
+				this.shown.push([control, [s]]);
 			}
 			this.shown.push([tr, Object.values(cells)]);
 		}
@@ -2166,28 +2188,29 @@ class App {
 
 	/** Setting `s`'s input, with its lock when breeding may change it; `name` labels an input with no label of its own. */
 	control(s, name) {
-		let input;
+		const control = Object.assign(document.createElement('span'), { className: 'control' });
 		if (s.options) {
-			input = document.createElement('select');
-			for (const o of s.options) input.append(new Option(o, o));
+			const [chooser, button] = this.chooser(s.id, name, () => s.options.map(String),
+				(option) => this.apply({ ...this.values, [s.id]: normalize(s, option, this.values[s.id]) }));
+			this.inputs.set(s.id, button);
+			control.append(chooser);
 		} else {
-			input = document.createElement('input');
+			const input = document.createElement('input');
 			input.type = s.dial ? 'range' : typeof s.def === 'boolean' ? 'checkbox' : 'number';
 			for (const k of ['min', 'max', 'step']) if (s[k] !== undefined) input[k] = s[k];
 			if (input.type === 'number' && s.step === undefined) input.step = 'any';
+			input.id = s.id;
+			if (name) input.setAttribute('aria-label', name);
+			const commit = (event) => {
+				if (s.apply === 'restart' && event.type === 'input') return;
+				const raw = input.type === 'checkbox' ? input.checked : input.value;
+				this.apply({ ...this.values, [s.id]: normalize(s, raw, this.values[s.id]) });
+			};
+			input.addEventListener('input', commit);
+			input.addEventListener('change', commit);
+			this.inputs.set(s.id, input);
+			control.append(input.type === 'number' ? this.stepped(input) : input);
 		}
-		input.id = s.id;
-		if (name) input.setAttribute('aria-label', name);
-		const commit = (event) => {
-			if (s.apply === 'restart' && event.type === 'input') return;
-			const raw = input.type === 'checkbox' ? input.checked : input.value;
-			this.apply({ ...this.values, [s.id]: normalize(s, raw, this.values[s.id]) });
-		};
-		input.addEventListener('input', commit);
-		input.addEventListener('change', commit);
-		this.inputs.set(s.id, input);
-		const control = Object.assign(document.createElement('span'), { className: 'control' });
-		control.append(input);
 		if (s.dial) {
 			const value = document.createElement('output');
 			value.htmlFor = s.id;
@@ -2198,23 +2221,100 @@ class App {
 		return control;
 	}
 
-	/** The look's own preset bar, kept apart from the models' simulation presets. */
-	lookBar() {
-		const bar = Object.assign(document.createElement('div'), { className: 'bar' });
-		const look = {
-			preset: Object.assign(document.createElement('select'), { id: 'look' }),
-			presetName: Object.assign(document.createElement('input'), { id: 'lookName', type: 'text', placeholder: 'Look preset name' }),
-			presetSave: Object.assign(document.createElement('button'), { id: 'lookSave', type: 'button', textContent: 'Save' }),
-			presetDelete: Object.assign(document.createElement('button'), { id: 'lookDelete', type: 'button', textContent: 'Delete' }),
+	/** Number `input` in a field with an up and down stepper beside its digits. */
+	stepped(input) {
+		const field = Object.assign(document.createElement('span'), { className: 'field' });
+		const stepper = Object.assign(document.createElement('span'), { className: 'stepper' });
+		for (const [glyph, sign] of [['▲', 1], ['▼', -1]]) {
+			const button = Object.assign(document.createElement('button'), { type: 'button', textContent: glyph, tabIndex: -1 });
+			button.setAttribute('aria-hidden', 'true');
+			button.addEventListener('click', () => {
+				// Ten places strips the float noise a step of 0.1 leaves.
+				const next = Number((Number(input.value) + sign * (Number(input.step) || 1)).toFixed(10));
+				input.value = Math.min(Number(input.max || Infinity), Math.max(Number(input.min || -Infinity), next));
+				input.dispatchEvent(new Event('change'));
+			});
+			stepper.append(button);
+		}
+		field.append(input, stepper);
+		return field;
+	}
+
+	/**
+	 * A button that opens the page's own menu beneath it, so no browser moves the menu away.
+	 * `names()` lists the items and `pick(name)` applies one; returns the chooser, its button and a relister.
+	 */
+	chooser(id, label, names, pick) {
+		const make = (tag, props) => Object.assign(document.createElement(tag), props);
+		const button = make('button', { id, type: 'button', className: 'choose' });
+		const menu = make('ul', { id: `${id}Menu`, className: 'menu', hidden: true });
+		if (label) button.setAttribute('aria-label', label);
+		button.setAttribute('aria-haspopup', 'listbox');
+		button.setAttribute('aria-expanded', 'false');
+		menu.setAttribute('role', 'listbox');
+		const show = (open) => {
+			menu.hidden = !open;
+			button.setAttribute('aria-expanded', String(open));
 		};
-		look.preset.setAttribute('aria-label', 'Look preset');
-		bar.append(...Object.values(look));
-		this.looks = readStore(this.dom.storage, LOOKS_KEY) ?? {};
-		this.presetBar(look, PRESET_IDS.look, () => this.looks, (next) => {
-			this.looks = next;
-			writeStore(this.dom.storage, LOOKS_KEY, next);
+		const list = () => menu.replaceChildren(...names().map((name) => {
+			const item = make('li', { role: 'option' });
+			const option = make('button', { type: 'button', textContent: name });
+			option.dataset.name = name;
+			option.addEventListener('click', () => {
+				show(false);
+				pick(name);
+			});
+			item.append(option);
+			return item;
+		}));
+		list();
+		button.addEventListener('click', () => {
+			show(menu.hidden);
+			if (!menu.hidden) (menu.querySelector(`[data-name="${CSS.escape(button.value)}"]`) ?? menu.querySelector('button')).focus();
 		});
-		return bar;
+		// Arrows move through the menu; Escape, or a click anywhere else, closes it.
+		menu.addEventListener('keydown', (event) => {
+			const items = [...menu.querySelectorAll('button')];
+			const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
+			if (step) items[(items.indexOf(document.activeElement) + step + items.length) % items.length].focus();
+			if (event.key === 'Escape') {
+				show(false);
+				button.focus();
+			}
+			if (step || event.key === 'Escape') event.preventDefault();
+		});
+		const chooser = make('span', { className: 'chooser' });
+		chooser.append(button, menu);
+		document.addEventListener('click', (event) => {
+			if (!chooser.contains(event.target)) show(false);
+		});
+		return [chooser, button, list];
+	}
+
+	/** A preset bar over the settings `ids`, chooser, name, Save and Delete, its ids starting `prefix`; returns it and its relister. */
+	presetBar(prefix, noun, ids, read, write) {
+		const make = (tag, props) => Object.assign(document.createElement(tag), props);
+		const name = make('input', { id: `${prefix}Name`, type: 'text', placeholder: `${noun} preset name` });
+		const save = make('button', { id: `${prefix}Save`, type: 'button', textContent: 'Save' });
+		const remove = make('button', { id: `${prefix}Delete`, type: 'button', textContent: 'Delete' });
+		const [chooser, button, list] = this.chooser(prefix, `${noun} preset`, () => [...Object.keys(PRESETS), ...Object.keys(read())], (preset) => {
+			name.value = preset;
+			this.apply(presetValues(preset, read(), this.values, ids));
+		});
+		button.textContent = 'Choose a preset';
+		const store = (next, refusal) => {
+			name.setCustomValidity(next ? '' : refusal);
+			if (!next) return name.reportValidity();
+			write(next);
+			list();
+		};
+		name.addEventListener('input', () => name.setCustomValidity(''));
+		save.addEventListener('click', () =>
+			store(savePreset(read(), name.value.trim(), this.values, ids), 'Name the preset; the built-in names are taken.'));
+		remove.addEventListener('click', () => store(deletePreset(read(), name.value.trim()), 'Only presets you saved can be deleted.'));
+		const bar = make('div', { className: 'bar' });
+		bar.append(chooser, name, save, remove);
+		return [bar, list];
 	}
 
 	/** A toggle that keeps breeding off setting `id` while pressed. */
@@ -2232,35 +2332,11 @@ class App {
 		return lock;
 	}
 
-	/** Wires a preset bar over the settings `ids`, reading and writing its presets; returns its relister. */
-	presetBar({ preset, presetName, presetSave, presetDelete }, ids, read, write) {
-		const list = () => preset.replaceChildren(new Option('Choose a preset', ''),
-			...[...Object.keys(PRESETS), ...Object.keys(read())].map((name) => new Option(name, name)));
-		const store = (next, refusal) => {
-			presetName.setCustomValidity(next ? '' : refusal);
-			if (!next) return presetName.reportValidity();
-			write(next);
-			list();
-		};
-		list();
-		preset.addEventListener('change', () => {
-			if (!preset.value) return;
-			presetName.value = preset.value;
-			this.apply(presetValues(preset.value, read(), this.values, ids));
-			preset.value = '';
-		});
-		presetName.addEventListener('input', () => presetName.setCustomValidity(''));
-		presetSave.addEventListener('click', () =>
-			store(savePreset(read(), presetName.value.trim(), this.values, ids), 'Name the preset; the built-in names are taken.'));
-		presetDelete.addEventListener('click', () =>
-			store(deletePreset(read(), presetName.value.trim()), 'Only presets you saved can be deleted.'));
-		return list;
-	}
-
 	showValues() {
 		for (const [element, settings] of this.shown) element.hidden = !settings.some((s) => inModel(s, this.values.model));
 		for (const [id, input] of this.inputs) {
 			if (input.type === 'checkbox') input.checked = this.values[id];
+			else if (input.tagName === 'BUTTON') input.textContent = input.value = String(this.values[id]);
 			else if (document.activeElement !== input) input.value = this.values[id];
 		}
 		for (const [id, value] of this.dials) value.value = `${this.values[id]}°`;
@@ -2274,7 +2350,6 @@ class App {
 	apply(next) {
 		if (next.model !== this.values.model) return void this.switchModel(next.model);
 		const effects = changeEffect(this.values, next);
-		if (effects.has('rehue')) this.sim.rehue(next.foodHueOffset - this.values.foodHueOffset);
 		const toggled = next.breed !== this.values.breed || next.unlocked !== this.values.unlocked;
 		this.values = next;
 		if (toggled) this.save(null);
@@ -2409,7 +2484,6 @@ if (globalThis.document) {
 	start({
 		canvas: $('ecosystem'), panel: $('panel'), form: $('settings'), readout: $('readout'),
 		reset: $('reset'), restart: $('restart'), resetBreeding: $('resetBreeding'), overlay: $('overlay'), storage: () => localStorage, database: () => indexedDB,
-		preset: $('preset'), presetName: $('presetName'), presetSave: $('presetSave'), presetDelete: $('presetDelete'),
 	});
 }
 </script>
