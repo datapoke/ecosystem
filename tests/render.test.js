@@ -37,7 +37,7 @@ Deno.test('fade: a float trail faded at 0.02 reaches true black', async () => {
 Deno.test('paint: a live animal leaves colour; a hidden plant leaves none until shown', async () => {
 	const world = [40, 40];
 	const plant = { pos: [30, 30], prev: [30, 30], size: 3, max_size: 3, hue: 200, max_age: 1e6 };
-	const animal = { pos: [10, 10], prev: [10, 10], size: 3, max_size: 3, hue: 80, energy: 40, max_age: 1e6, speed: 0 };
+	const animal = { pos: [10, 10], prev: [10, 10], size: 3, max_size: 3, hue: 80, energy: 40, max_age: 1e6 };
 	const sim = await simWith(core, device, { plantCap: 4, animalCap: 2, predatorCap: 2, radius: 13 }, [[plant], [animal], []], world);
 	await run(device, sim, ['grid']);
 	let at = await drawOnce(sim, { showPlants: false });
@@ -49,8 +49,8 @@ Deno.test('paint: a live animal leaves colour; a hidden plant leaves none until 
 
 Deno.test('marks: a kill flashes only when kill marks are on', async () => {
 	const world = [40, 40];
-	const predator = { pos: [10, 10], prev: [10, 10], size: 3, max_size: 3, hue: 250, energy: 100, max_age: 1e6, age: 19, speed: 0, focus: core.NONE };
-	const prey = { pos: [10.4, 10], prev: [10.4, 10], size: 3, max_size: 3, hue: 130, energy: 200, max_age: 1e6, age: 5, speed: 0, focus: core.NONE };
+	const predator = { pos: [10, 10], prev: [10, 10], size: 3, max_size: 3, hue: 250, energy: 100, max_age: 1e6, age: 19, focus: core.NONE };
+	const prey = { pos: [10.4, 10], prev: [10.4, 10], size: 3, max_size: 3, hue: 130, energy: 200, max_age: 1e6, age: 5, focus: core.NONE };
 	const values = { plantCap: 4, animalCap: 2, predatorCap: 2, radius: 13, predatorDietHue: 3, foodHueOffset: 120 };
 	const ring = async (markKills) => {
 		const sim = await simWith(core, device, values, [[], [prey], [predator]], world);
@@ -64,7 +64,7 @@ Deno.test('marks: a kill flashes only when kill marks are on', async () => {
 
 Deno.test('paint: crossing an edge with speed → width draws no screen-sized disc', async () => {
 	const world = [40, 40];
-	const animal = { pos: [1, 10], prev: [39, 10], size: 3, max_size: 3, hue: 80, energy: 40, max_age: 1e6, speed: 0 };
+	const animal = { pos: [1, 10], prev: [39, 10], size: 3, max_size: 3, hue: 80, energy: 40, max_age: 1e6 };
 	const sim = await simWith(core, device, { plantCap: 4, animalCap: 2, predatorCap: 2, radius: 13 }, [[], [animal], []], world);
 	await run(device, sim, ['grid']);
 	const at = await drawOnce(sim, { speedWidth: 0.5 });

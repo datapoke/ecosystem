@@ -36,8 +36,8 @@ Deno.test('presets: a name that is also an object property saves and applies lik
 	assertEquals(core.presetValues('toString', saved, core.defaults()).radius, 47);
 });
 
-Deno.test('presets: a preset saved by an earlier page applies its shared settings to each species', () => {
-	const v = core.presetValues('Old', { Old: { radius: 52, hueMutation: 9, mateHue: 6, plantSeeds: 2 } }, core.defaults());
-	assertEquals([v.radius, v.animalHueMutation, v.predatorHueMutation, v.plantHueTolerance, v.animalHueTolerance], [52, 9, 9, 6, 6]);
-	assertEquals(['hueMutation' in v, 'mateHue' in v, 'plantSeeds' in v], [false, false, false]);
+Deno.test('presets: a preset saved under settings since renamed or removed keeps only today\'s', () => {
+	const v = core.presetValues('Old', { Old: { radius: 52, hueMutation: 9, plantSeeds: 2 } }, core.defaults());
+	assertEquals([v.radius, v.animalHueMutation], [52, core.defaults().animalHueMutation]);
+	assertEquals(['hueMutation' in v, 'plantSeeds' in v], [false, false]);
 });

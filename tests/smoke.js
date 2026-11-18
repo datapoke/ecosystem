@@ -44,12 +44,14 @@ try {
 	await send('Runtime.enable');
 	await send('Page.navigate', { url: PAGE });
 	await sleep(4000);
-	// A breeding state saved before locks existed, with a run too short to pass for one this test records.
+	// A breeding state saved under another gene list, with a run too short to pass for one this test records.
 	await page(`localStorage.setItem('ecosystem.breeding', JSON.stringify({ breed: false, live: null,
 		breeder: { pool: [{ genome: { animalBite: 91 }, runs: [{ frames: 400, pinned: 0 }], score: 400 }], runs: 1, best: 400 } }))`);
 	await send('Page.reload');
 	await sleep(4000);
-	check(await page(`document.getElementById('overlay').hidden`), 'no error overlay, even with a breeding state saved before locks');
+	check(await page(`document.getElementById('overlay').hidden`), 'no error overlay, even with a breeding state saved under another gene list');
+	check(await page(`(() => { const b = JSON.parse(localStorage.getItem('ecosystem.breeding'));
+		return b === null || (Array.isArray(b.genes) && !JSON.stringify(b).includes('"animalBite"')); })()`), 'the stale breeding state is discarded');
 	check(/Cycles: [1-9]/.test(await readout()), `frames run: ${JSON.stringify(await readout())}`);
 	check(/FPS: [1-9]/.test(await readout()), `the readout shows frames per second: ${JSON.stringify(await readout())}`);
 	const snapshotFrame = () => page(`new Promise((done) => {
@@ -88,7 +90,7 @@ try {
 		'reset restores food hue offset 180 and spiral roaming');
 	const numbers = () => page(`Object.fromEntries([...document.querySelectorAll('#settings input[type=number]')].map((i) => [i.id, Number(i.value)]))`);
 	const locked = (id) => page(`document.getElementById('${id}Lock').ariaPressed === 'true'`);
-	check(await locked('radius') && await locked('plantMaxAge') && !(await locked('animalBite')) && !(await locked('plantSpread'))
+	check(await locked('radius') && await locked('plantSizeMutation') && !(await locked('animalBiteShare')) && !(await locked('plantSpread'))
 		&& !(await page(`!!document.getElementById('breedLock')`)),
 		'bred and new plant settings start unlocked, the rest locked, and the breed flag has no lock');
 	await page(`document.getElementById('animalMaxAgeLock').click()`);
@@ -101,8 +103,8 @@ try {
 	for (let k = 0; k < 90 && !bred(); k++) await sleep(500), v = await numbers();
 	check(bred() && /Run: \d+/.test(await readout()), `breeding applies a bred genome when a run ends: ${JSON.stringify(await readout())}`);
 	check(v.animalMaxAge === before.animalMaxAge && v.radius === before.radius, `breeding leaves locked settings alone: ${JSON.stringify(v)}`);
-	check(['animal', 'predator'].every((p) => v[`${p}StartEnergy`] + v[`${p}Bite`] < v[`${p}Repro`] && v[`${p}Repro`] < v[`${p}MaxEnergy`]),
-		`a bred run keeps start + bite < repro < max energy: ${JSON.stringify(v)}`);
+	check(['animal', 'predator'].every((p) => v[`${p}StartShare`] + v[`${p}BiteShare`] < v[`${p}ReproShare`]),
+		`a bred run keeps start + bite < repro, as shares: ${JSON.stringify(v)}`);
 	for (const [id, cap] of [['plantCap', 10000], ['animalCap', 5500], ['predatorCap', 2200]]) await set(id, cap);
 	for (let k = 0; k < 120 && JSON.parse(await stored())?.live == null; k++) await sleep(500);
 	await send('Page.reload');

@@ -18,6 +18,12 @@ Deno.test('normalize: out-of-range numbers clamp, blanks keep the previous value
 	assertEquals(core.normalize(setting('markBirths'), true, false), true);
 });
 
+Deno.test('normalize: an energy share stays above zero, so newborns, meals and matings carry energy', () => {
+	for (const id of ['animalStartShare', 'animalBiteShare', 'animalReproShare']) {
+		assertEquals(core.normalize(core.SETTINGS.find((s) => s.id === id), '0', 0.3), 0.01, id);
+	}
+});
+
 Deno.test('reset: defaults() holds every default, fresh each call, and resetting changed values restarts', () => {
 	const changed = Object.fromEntries(core.SETTINGS.map((s) => [s.id,
 		typeof s.def === 'boolean' ? !s.def : s.options ? s.options.find((o) => o !== s.def) : s.def + 3]));

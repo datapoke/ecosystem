@@ -3,7 +3,16 @@
 **Date:** 2026-11-18<br>
 **Project:** `docker-images/ecosystem/ecosystem.html`<br>
 **Size:** a project.<br>
-**Status:** Chris chose the model and approach A on 2026-11-18. This written design awaits his approval.
+**Status:** Chris chose the model and approach A on 2026-11-18 and approved this design ("go"). Amended during implementation and review:
+
+- **Drag is implicit** (`v ← (v + f / m) / (1 + c / m)`), and the steering force is `m (v* − v) + c v*` to match. Explicit drag diverges once drag ÷ mass passes 2, which a size-0.1 consumer reaches.
+- **Default drag is 0.3**, with thrust 0.126 / 0.15 and work cost 0.94 / 0.6, so a size-1 animal at half energy reaches 95% of top speed within 19 frames.
+- **The closing speed is also capped at the distance,** so a light, strong hunter never steps past its target in one frame.
+- **Work uses the mean of the speeds before and after the step,** so a stop made in one frame still costs energy.
+- **A hunter eats within 1 px of where its target is heading** (its position plus its velocity), the point it steers at.
+- **Energy shares have a floor of 0.01** in the panel.
+- **The reproduction share is capped at its breeding bound (0.95),** not 0.99.
+- **Saved settings and presets keep only today's ids;** the older renaming migrator is gone, per the no-compat rule.
 
 ## Intent
 
@@ -77,10 +86,10 @@ Breeding keeps `start + bite < repro < 1` for each consumer, in shares, in place
 Per consumer per frame, with thrust `F` (scaled by `screen_factor`), drag coefficient `c` and mass `m`:
 
 1. **Desired velocity `v*`.** Set by the behaviour (below).
-2. **Steering force.** `f = m (v* − v) + c v`, the force that would reach `v*` this frame against drag, clamped to length `F`.
-3. **Velocity.** `v ← v + (f − c v) / m`. Top speed is `F / c`; mass decides how quickly a consumer gets there and how quickly it can change direction.
+2. **Steering force.** `f = m (v* − v) + c v*`, the force that would reach `v*` this frame against drag, clamped to length `F`.
+3. **Velocity.** `v ← (v + f / m) / (1 + c / m)`, with drag taken implicitly. Top speed is `F / c`; mass decides how quickly a consumer gets there and how quickly it can change direction.
 4. **Position.** `pos ← pos + v`, wrapped, as today.
-5. **Energy.** `E ← E − work_cost × |f| × |v| / s² − rest_cost × m`, where `s` is `screen_factor`.
+5. **Energy.** `E ← E − work_cost × |f| × v̄ / s² − rest_cost × m`, where `v̄` is the mean of the speeds before and after the step and `s` is `screen_factor`.
 
 The work term charges for accelerating, braking, turning and holding speed against drag alike, since each needs force while moving. *(Claude's call: physical work `f · v` goes negative while braking, and Chris asked that braking cost energy.)* Dividing by `s²` keeps the energy budget independent of world size, as today's flat move energy is: thrust and speed both scale with `s`. *(Claude's call, from the builder check: the page always runs at `s` = 2, the tests at 1.)*
 
@@ -92,7 +101,7 @@ Every behaviour sets `v*`; none sets velocity or heading directly.
 
 | Behaviour | `v*` |
 |---|---|
-| Hunting food or heading for a partner | The target's velocity plus, toward the target, the **arrival speed** `min(cruise, √(2 a d))`, where `d` is the distance and `a = F / m`. A consumer brakes in time to meet its target instead of orbiting it. For a plant the target's velocity is zero, so the consumer comes to rest on it; for fleeing prey the predator closes the gap rather than settling at the distance where braking from the prey's speed would start. *(Claude's call, from the builder check: braking toward a fleeing animal's position alone leaves a predator trailing a few pixels behind and never within reach. Matching velocity is not lead pursuit: the predator still steers at where the prey is.)* |
+| Hunting food or heading for a partner | The target's velocity plus, toward the target, the **arrival speed** `min(cruise, √(2 a d), d)`, where `d` is the distance and `a = F / m`. A consumer brakes in time to meet its target instead of orbiting it. For a plant the target's velocity is zero, so the consumer comes to rest on it; for fleeing prey the predator closes the gap rather than settling at the distance where braking from the prey's speed would start. *(Claude's call, from the builder check: braking toward a fleeing animal's position alone leaves a predator trailing a few pixels behind and never within reach. Matching velocity is not lead pursuit: the predator still steers at where the prey is.)* |
 | Keeping near a partner (within `KEEP`) | The partner's velocity. |
 | Fleeing | `flee × top speed`, where `flee` is today's unit flee direction with its veer. |
 | Roaming, `wander` | The current heading turned by today's random drift of up to `WANDER` radians, at cruise speed. |
@@ -105,7 +114,7 @@ A consumer at rest has no heading; roaming then starts from a random direction. 
 
 ### Eating
 
-A hunter eats when its target is within 1 px after moving, as today's base reach. The turning-circle reach rule is deleted: arrival braking replaces it.
+A hunter eats when its target's next position (its position plus its velocity) is within 1 px after moving, as today's base reach. The turning-circle reach rule is deleted: arrival braking replaces it.
 
 ## Settings
 

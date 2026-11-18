@@ -5,21 +5,34 @@ const core = await loadCore();
 const device = await gpu();
 const { NONE, FREE, BIRTHS, DEATHS } = core;
 const { female: FEMALE, male: MALE } = core.SEX;
-// Turning radius 0: every consumer snaps to the heading it wants.
-const SNAP = { animalTurnRadius: 0, predatorTurnRadius: 0 };
 
 // Test values differ from every default.
 const SETTINGS = {
 	plantCap: 40, animalCap: 30, predatorCap: 6, radius: 37, foodHueOffset: 110,
-	animalMoveEnergy: 0.2, animalBite: 90, animalMaxEnergy: 260, animalRepro: 80,
+	animalCapacity: 16.25, animalBiteShare: 0.34, animalReproShare: 0.31, animalStartShare: 0.2,
+	predatorCapacity: 37.5, predatorBiteShare: 0.2,
+	// Moving is free unless a test prices it, so energy changes only by meals.
+	animalThrust: 0.3, animalDrag: 0.5, animalFullMass: 3, animalWorkCost: 0, animalRestCost: 0,
+	predatorThrust: 0.4, predatorDrag: 0.5, predatorFullMass: 3, predatorWorkCost: 0, predatorRestCost: 0,
 	animalHueTolerance: 6, animalDietHue: 9, animalSizeMutation: 0.7, animalDietSize: 0.3,
 	minSize: 1, maxSize: 10,
 };
 const plant = (pos, extra = {}) => ({ pos, prev: pos, size: 4, max_size: 4, hue: 10, max_age: 1e6, ...extra });
-// Hungry (deficit 160 ≥ bite 90), about to retarget (age 19 → 20), not moving, eats plants of hue 10.
+// Size 4: max energy 16.25 × 16 = 260, bite 88.4. Hungry (deficit 160 ≥ bite 88.4), about to retarget (age 19 → 20), not moving, eats plants of hue 10.
 const animal = (pos, extra = {}) => ({
-	pos, prev: pos, size: 4, max_size: 4, hue: 120, energy: 100, max_age: 1e6, age: 19, speed: 0, dir: 0, focus: NONE, ...extra,
+	pos, prev: pos, size: 4, max_size: 4, hue: 120, energy: 100, max_age: 1e6, age: 19, vel: [0, 0], focus: NONE, ...extra,
 });
+
+// The test world has screen factor 1, so an animal's top speed is thrust ÷ drag.
+const TOP = SETTINGS.animalThrust / SETTINGS.animalDrag;
+// An animal's mass: lean mass size², plus (full − 1) × lean mass for each max energy it holds.
+const massOf = ({ size, energy }) => size * size + (SETTINGS.animalFullMass - 1) * energy / SETTINGS.animalCapacity;
+// One frame of steering along a line, from speed `v` toward `want`, under the force limit and implicit drag.
+const steer = (m, v, want) => {
+	const { animalThrust: thrust, animalDrag: drag } = SETTINGS;
+	const f = Math.max(-thrust, Math.min(thrust, m * (want - v) + drag * want));
+	return (v + f / m) / (1 + drag / m);
+};
 
 Deno.test('meal: 1,000 hungry animals on one plant produce one winner and one death', async () => {
 	const animals = Array.from({ length: 1000 }, (_, k) => animal([100 + (k % 10) * 0.05, 100 + Math.floor(k / 100) * 0.05]));
@@ -30,7 +43,15 @@ Deno.test('meal: 1,000 hungry animals on one plant produce one winner and one de
 	const orgs = await readOrgs(core, device, sim);
 	const fed = orgs.slice(40, 1040).filter((o) => o.energy > 150);
 	assertEquals(fed.length, 1);
-	assertAlmostEquals(fed[0].energy, 100 - 0.2 + 90, 1e-3);
+	assertAlmostEquals(fed[0].energy, 100 + 88.4, 1e-3);
+});
+
+Deno.test('energy: max energy and the bite scale with size squared', async () => {
+	// Size 2: max 16.25 × 4 = 65, bite 0.34 × 65 = 22.1; energy 30 leaves a deficit of 35, so it eats.
+	const small = animal([100, 100], { size: 2, max_size: 2, energy: 30 });
+	const sim = await simWith(core, device, SETTINGS, [[plant([100.3, 100], { size: 2, max_size: 2 })], [small], []]);
+	await run(device, sim, ['grid', 'plants', 'animals', 'commit']);
+	assertAlmostEquals((await readOrgs(core, device, sim))[40].energy, 30 + 22.1, 1e-3);
 });
 
 Deno.test('meal: a plant dying of age is never also eaten', async () => {
@@ -39,7 +60,7 @@ Deno.test('meal: a plant dying of age is never also eaten', async () => {
 	const counters = await readU32(device, sim.counters);
 	assertEquals(counters[DEATHS + 0], 1);
 	const orgs = await readOrgs(core, device, sim);
-	assertAlmostEquals(orgs[40].energy, 100 - 0.2, 1e-3);
+	assertAlmostEquals(orgs[40].energy, 100, 1e-3);
 });
 
 Deno.test('focus: a focus slot reused by a newborn is dropped', async () => {
@@ -56,7 +77,7 @@ Deno.test('focus: a focus slot reused by a newborn is dropped', async () => {
 
 // An animal at [100, 100] beside a predator at `at`, and any `more`; a predator of hue 230 eats animals of hue 120 at offset 110.
 const fear = async (animalFear, at, { extra = {}, plants = [], own = {}, more = [] } = {}) => {
-	const sim = await simWith(core, device, { ...SETTINGS, animalFear, ...SNAP }, [plants, [animal([100, 100], own)], [animal(at, { hue: 230, ...extra }), ...more]]);
+	const sim = await simWith(core, device, { ...SETTINGS, animalFear }, [plants, [animal([100, 100], own)], [animal(at, { hue: 230, ...extra }), ...more]]);
 	await run(device, sim, ['grid', 'animals']);
 	return [await readOrgs(core, device, sim), await readU32(device, sim.counters)];
 };
@@ -65,7 +86,7 @@ const fear = async (animalFear, at, { extra = {}, plants = [], own = {}, more = 
 const apart = (a, b) => Math.abs(Math.atan2(Math.sin(a - b), Math.cos(a - b)));
 // Angle a off the heading straight away from a threat due east, which is ±π.
 const offAway = (a) => apart(a, Math.PI);
-// The heading of a flee direction; a calm animal's is zero.
+// The heading of a vector.
 const heading = ([x, y]) => Math.atan2(y, x);
 const CALM = [0, 0];
 
@@ -73,7 +94,7 @@ Deno.test('fear: an animal flees a predator that could eat it before it chases f
 	const [orgs] = await fear(30, [120, 100], { plants: [plant([110, 100])] });
 	assertEquals(orgs[40].focus, NONE);
 	assert(offAway(heading(orgs[40].flee)) <= core.FLEE_JINK + 1e-4, `${orgs[40].flee}`);
-	assertAlmostEquals(orgs[40].dir, heading(orgs[40].flee), 1e-5);
+	assertAlmostEquals(heading(orgs[40].vel), heading(orgs[40].flee), 1e-5);
 });
 
 // 24 animals 60 px apart, each with the predators `around` places by it and no other within its fear distance.
@@ -85,13 +106,13 @@ const herd = async (around) => {
 		animals.push(animal([x, y]));
 		predators.push(...around(x, y));
 	}
-	const sim = await simWith(core, device, { ...SETTINGS, predatorCap: predators.length, animalFear: 30, ...SNAP }, [[], animals, predators]);
+	const sim = await simWith(core, device, { ...SETTINGS, predatorCap: predators.length, animalFear: 30 }, [[], animals, predators]);
 	await run(device, sim, ['grid', 'animals']);
 	return (await readOrgs(core, device, sim)).slice(40, 64);
 };
 
 Deno.test('fear: fleeing animals veer off the line away, each its own way', async () => {
-	const off = (await herd((x, y) => [animal([x + 20, y], { hue: 230 })])).map((o) => offAway(o.dir));
+	const off = (await herd((x, y) => [animal([x + 20, y], { hue: 230 })])).map((o) => offAway(heading(o.vel)));
 	assert(off.every((a) => a <= core.FLEE_JINK + 1e-4), JSON.stringify(off));
 	assert(Math.max(...off) - Math.min(...off) > core.FLEE_JINK / 2, JSON.stringify(off));
 });
@@ -111,7 +132,7 @@ Deno.test('fear: an animal flees the combined push of every predator within its 
 });
 
 Deno.test('fear: pushes that cancel leave the animal on its own heading, veered', async () => {
-	const [orgs] = await fear(30, [110, 100], { own: { dir: Math.PI / 2 }, more: [animal([90, 100], { hue: 230 })] });
+	const [orgs] = await fear(30, [110, 100], { own: { vel: [0, 0.3] }, more: [animal([90, 100], { hue: 230 })] });
 	assert(apart(heading(orgs[40].flee), Math.PI / 2) <= core.FLEE_JINK + 1e-4, `${orgs[40].flee}`);
 });
 
@@ -128,11 +149,11 @@ Deno.test('fear: a predator beyond the fear distance or the sensing radius, or o
 	assertEquals((await fear(0, [120, 100]))[0][40].flee, CALM);
 });
 
-// A fed female (deficit 10 < bite 90) about to retarget, beside a hungry male mid-interval.
+// A fed female (deficit 10 < bite 88.4) about to retarget, beside a hungry male mid-interval.
 const partnered = async (partnerAt, extra = {}, predators = []) => {
 	const fed = animal([100, 100], { energy: 250 });
 	const partner = animal(partnerAt, { age: 5, sex: MALE, ...extra });
-	const sim = await simWith(core, device, { ...SETTINGS, ...SNAP }, [[], [fed, partner], predators]);
+	const sim = await simWith(core, device, SETTINGS, [[], [fed, partner], predators]);
 	await run(device, sim, ['grid', 'animals']);
 	return (await readOrgs(core, device, sim))[40];
 };
@@ -140,39 +161,67 @@ const partnered = async (partnerAt, extra = {}, predators = []) => {
 Deno.test('partner: a fed female heads for a male her hue tolerance accepts', async () => {
 	const near = await partnered([120, 100], { hue: 125 });
 	assertEquals(near.focus, 41);
-	assertAlmostEquals(near.dir, 0, 1e-4);
+	assertAlmostEquals(heading(near.vel), 0, 1e-4);
 	assertEquals((await partnered([120, 100], { hue: 127 })).focus, NONE);
 	assertEquals((await partnered([120, 100], { sex: FEMALE })).focus, NONE);
 });
 
-// A fed animal (energy 250 of 260) at [100, 100] would idle at 0.25 × 260 / 250 of its speed 2.
-const pace = async (animals, predators = [], own = {}) => {
-	const fed = animal([100, 100], { energy: 250, speed: 2, ...own });
-	const sim = await simWith(core, device, { ...SETTINGS, animalFear: 30, ...SNAP }, [[], [fed, ...animals], predators]);
+// A fed animal (energy 250 of 260) at rest at [100, 100], after one frame.
+const FED = { size: 4, energy: 250 };
+const pace = async (animals, predators = [], own = {}, settings = {}) => {
+	const fed = animal([100, 100], { ...FED, ...own });
+	const sim = await simWith(core, device, { ...SETTINGS, animalFear: 30, ...settings }, [[], [fed, ...animals], predators]);
 	await run(device, sim, ['grid', 'animals']);
-	return (await readOrgs(core, device, sim))[40].pos;
+	return (await readOrgs(core, device, sim))[40];
 };
 
-Deno.test('speed: an animal flees a predator at its top speed', async () => {
-	const [x, y] = await pace([], [animal([120, 100], { hue: 230 })]);
-	assertAlmostEquals(Math.hypot(x - 100, y - 100), 2, 1e-4);
+Deno.test('speed: a fleeing animal drives toward its top speed, however fed', async () => {
+	const fled = await pace([], [animal([120, 100], { hue: 230 })]);
+	assertAlmostEquals(Math.hypot(...fled.vel), steer(massOf(FED), 0, TOP), 1e-6);
+	assert(offAway(heading(fled.vel)) <= core.FLEE_JINK + 1e-4, `${fled.vel}`);
 });
 
 Deno.test('fear: between retargets an animal holds its flee heading at top speed', async () => {
 	// Mid-interval (age 5), fed, no predator anywhere: only the held direction moves it.
-	const [x, y] = await pace([], [], { age: 5, flee: [Math.cos(2), Math.sin(2)] });
-	assertAlmostEquals(heading([x - 100, y - 100]), 2, 1e-4);
-	assertAlmostEquals(Math.hypot(x - 100, y - 100), 2, 1e-4);
+	const held = await pace([], [], { age: 5, flee: [Math.cos(2), Math.sin(2)] });
+	assertAlmostEquals(heading(held.vel), 2, 1e-4);
+	assertAlmostEquals(Math.hypot(...held.vel), steer(massOf(FED), 0, TOP), 1e-6);
 });
 
 Deno.test('speed: a female heads for a male at her top speed until within keeping distance', async () => {
-	assertAlmostEquals((await pace([animal([130, 100], { age: 5, sex: MALE })]))[0], 102, 1e-4);
-	assertAlmostEquals((await pace([animal([100 + core.KEEP - 1, 100], { age: 5, sex: MALE })]))[0], 100 + 2 * 0.25 * 260 / 250, 1e-4);
+	// 30 px off, braking would allow √(2 × thrust ÷ m × 30) > top speed, so she drives for top speed.
+	const far = await pace([animal([130, 100], { age: 5, sex: MALE })]);
+	assertAlmostEquals(far.vel[0], steer(massOf(FED), 0, TOP), 1e-6);
+	// Within keeping distance she takes his velocity, and he stands still.
+	assertEquals((await pace([animal([100 + core.KEEP - 1, 100], { age: 5, sex: MALE })])).vel, [0, 0]);
 });
 
-Deno.test('partner: within keeping distance the animal takes its partner\'s heading', async () => {
-	const close = await partnered([100 + core.KEEP - 1, 100], { dir: 1.2 });
-	assertAlmostEquals(close.dir, 1.2, 0.02);
+Deno.test('speed: a well-fed roamer dawdles at a quarter of its max energy over its energy of top speed', async () => {
+	// Size 1 at energy 15 of 16.25; drag 5 leaves the step unclamped, so one frame from rest reaches it.
+	const roamer = await pace([], [], { size: 1, max_size: 1, energy: 15 }, { animalDrag: 5 });
+	const top = SETTINGS.animalThrust / 5;
+	assertAlmostEquals(Math.hypot(...roamer.vel), top * 0.25 * 16.25 / 15, 1e-6);
+});
+
+Deno.test('energy: braking costs work too', async () => {
+	// A fed female moving east at 0.3 beside a still male wants his velocity, zero, and brakes at full thrust.
+	const him = animal([100 + core.KEEP - 1, 100], { age: 5, sex: MALE });
+	const after = await pace([him], [], { vel: [0.3, 0] }, { animalWorkCost: 2 });
+	const v = steer(massOf(FED), 0.3, 0);
+	assertAlmostEquals(after.vel[0], v, 1e-6);
+	// Work is the force times the mean speed over the frame.
+	assertAlmostEquals(FED.energy - after.energy, 2 * SETTINGS.animalThrust * (0.3 + v) / 2, 1e-5);
+	// Light and strong, a size-1 female stops dead in one frame; the stop still costs its force × mean speed.
+	const light = { size: 1, max_size: 1, energy: 15 };
+	const lightHim = animal([100 + core.KEEP - 1, 100], { ...light, age: 5, sex: MALE });
+	const stopped = await pace([lightHim], [], { ...light, vel: [0.3, 0] }, { animalWorkCost: 2, animalThrust: 2 });
+	assertAlmostEquals(Math.hypot(...stopped.vel), 0, 1e-6);
+	assertAlmostEquals(light.energy - stopped.energy, 2 * massOf(light) * 0.3 * 0.3 / 2, 1e-5);
+});
+
+Deno.test('partner: within keeping distance the animal takes its partner\'s velocity', async () => {
+	const close = await partnered([100 + core.KEEP - 1, 100], { vel: [0.3 * Math.cos(1.2), 0.3 * Math.sin(1.2)] });
+	assertAlmostEquals(heading(close.vel), 1.2, 1e-4);
 });
 
 Deno.test('partner: a predator is fled before a partner is followed', async () => {
@@ -184,20 +233,20 @@ Deno.test('partner: a predator is fled before a partner is followed', async () =
 Deno.test('fear: a predator within reach is fled, never eaten', async () => {
 	const [orgs, counters] = await fear(30, [100.5, 100]);
 	assertEquals([orgs[70].alive, counters[DEATHS + 2]], [1, 0]);
-	assertAlmostEquals(orgs[40].energy, 100 - 0.2, 1e-3);
+	assertAlmostEquals(orgs[40].energy, 100, 1e-3);
 });
 
 Deno.test('rows: only animals carry a fear distance', () => {
 	assertEquals(core.speciesRows({ ...core.defaults(), animalFear: 30 }).map((r) => r.fear), [0, 30, 0]);
 });
 
-// A fed predator (deficit 50 < bite 120) at [100, 100], about to retarget, beside a partner of the other sex;
+// A fed predator (max 37.5 × 16 = 600; deficit 50 < bite 120) at [100, 100], about to retarget, beside a partner of the other sex;
 // a male keeps within 41 px of its food.
-const RANGE = { ...SETTINGS, radius: 90, animalFear: 7, predatorRange: 41, ...SNAP };
-const stalked = async (sex, preyAt) => {
-	const fed = animal([100, 100], { hue: 230, energy: 550, sex });
+const RANGE = { ...SETTINGS, radius: 90, animalFear: 7, predatorRange: 41 };
+const stalked = async (sex, preyAt, own = {}, settings = {}) => {
+	const fed = animal([100, 100], { hue: 230, energy: 550, sex, ...own });
 	const partner = animal([110, 100], { hue: 230, age: 5, sex: sex === MALE ? FEMALE : MALE });
-	const sim = await simWith(core, device, RANGE, [[], [animal(preyAt, { age: 5 })], [fed, partner]]);
+	const sim = await simWith(core, device, { ...RANGE, ...settings }, [[], [animal(preyAt, { age: 5 })], [fed, partner]]);
 	await run(device, sim, ['grid', 'predators']);
 	return (await readOrgs(core, device, sim))[70];
 };
@@ -205,13 +254,15 @@ const stalked = async (sex, preyAt) => {
 Deno.test('sex: a fed male heads for food beyond its range, past a partner', async () => {
 	const far = await stalked(MALE, [100, 160]);
 	assertEquals(far.focus, 40);
-	assertAlmostEquals(far.dir, Math.PI / 2, 1e-4);
+	assertAlmostEquals(heading(far.vel), Math.PI / 2, 1e-4);
 });
 
 Deno.test('sex: a fed male roams while its food is within range', async () => {
-	const near = await stalked(MALE, [100, 130]);
+	// Moving east, he wanders off it by at most WANDER; with thrust 20, steering for his food
+	// would turn him south in one frame.
+	const near = await stalked(MALE, [100, 130], { vel: [0.3, 0] }, { predatorThrust: 20 });
 	assertEquals(near.focus, 40);
-	assert(Math.abs(near.dir) < 0.1, `${near.dir}`);
+	assert(Math.abs(heading(near.vel)) <= core.WANDER + 1e-4, `${near.vel}`);
 });
 
 Deno.test('sex: a fed female heads for a partner, past food', async () => {
@@ -277,17 +328,148 @@ Deno.test('diet: wrong hue or wrong size is not food', async () => {
 	assertEquals(orgs[41].focus, NONE);
 });
 
-Deno.test('turn: each species turns no tighter than its own turning radius', async () => {
-	// Hungry and at full speed 1, each heads east with its food 30 px south: radius 20 turns 1/20 rad, radius 10 turns 1/10.
-	const sim = await simWith(core, device, { ...SETTINGS, animalTurnRadius: 20, predatorTurnRadius: 10 }, [
-		[plant([100, 130])],
-		[animal([100, 100], { speed: 1, energy: 50 }), animal([250, 130], { age: 5 })],
-		[animal([250, 100], { hue: 230, speed: 1 })],
+// An animal at the start of a retarget interval holding a flee due east, with no predator to renew it.
+const held = (pos, extra = {}) => animal(pos, { age: 0, flee: [1, 0], ...extra });
+
+Deno.test('momentum: a heavier consumer of the same size gains speed more slowly', async () => {
+	// Both hold a flee due east from rest; masses 18.5 and 45.5.
+	const sim = await simWith(core, device, SETTINGS, [[], [held([100, 100], { energy: 20 }), held([250, 100], { energy: 240 })], []]);
+	await run(device, sim, ['grid', 'animals'], 3);
+	const [light, heavy] = (await readOrgs(core, device, sim)).slice(40, 42).map((o) => Math.hypot(...o.vel));
+	assert(light > 1.5 * heavy, `${light} ${heavy}`);
+});
+
+Deno.test('momentum: top speed under steady thrust is thrust ÷ drag, whatever the mass', async () => {
+	// Size 0.5 keeps mass under 0.75, so 19 frames of a held flee settle to within 1e-3.
+	const half = { size: 0.5, max_size: 0.5 };
+	const sim = await simWith(core, device, SETTINGS, [[], [held([50, 100], { ...half, energy: 0.1 }), held([250, 100], { ...half, energy: 4 })], []]);
+	await run(device, sim, ['grid', 'animals'], 19);
+	for (const o of (await readOrgs(core, device, sim)).slice(40, 42)) assertAlmostEquals(Math.hypot(...o.vel), TOP, 1e-3);
+});
+
+Deno.test('momentum: a hunter brakes onto a plant and eats it, from any heading, light or heavy', async () => {
+	// The plant 20 px off, inside the 37 px sensing radius even after a heavy animal brakes from 0.4 moving away.
+	for (const energy of [30, 150]) {
+		// It enters reach no faster than it could still stop in from one step outside.
+		const brake = Math.sqrt(2 * SETTINGS.animalThrust / massOf({ size: 4, energy }) * (1 + TOP));
+		for (const vel of [[0.4, 0], [-0.4, 0], [0, 0.4]]) {
+			const sim = await simWith(core, device, SETTINGS, [[plant([120, 100])], [animal([100, 100], { energy, vel })], []]);
+			let speed = Infinity;
+			for (let frame = 0; frame < 300 && speed === Infinity; frame++) {
+				await run(device, sim, ['grid', 'plants', 'animals', 'commit']);
+				const orgs = await readOrgs(core, device, sim);
+				if (!orgs[0].alive) speed = Math.hypot(...orgs[40].vel);
+			}
+			assert(speed <= brake, `energy ${energy}, velocity ${vel}: ate at ${speed}, brake ${brake}`);
+		}
+	}
+});
+
+Deno.test('momentum: a light, strong hunter never steps past its plant', async () => {
+	// Size 0.1 at energy 0.04 weighs 0.015 and, under a quarter full, hunts at top speed: 0.5 ÷ 0.05 = 10 px.
+	const tiny = { size: 0.1, max_size: 0.1 };
+	for (const start of [5, 10, 20, 30]) {
+		const sim = await simWith(core, device, { ...SETTINGS, animalThrust: 0.5, animalDrag: 0.05 }, [
+			[plant([100 + start, 100], tiny)], [animal([100, 100], { ...tiny, energy: 0.04 })], [],
+		]);
+		await run(device, sim, ['grid', 'plants', 'animals', 'commit'], 300);
+		assertEquals((await readOrgs(core, device, sim))[0].alive, 0, `start ${start} px`);
+	}
+});
+
+Deno.test('momentum: a hunter beside prey faster than its reach still eats it', async () => {
+	// The prey holds a flee north at 1.2 px a frame; the predator, light and strong enough to match it
+	// in one step, starts 4 px west, moving with it.
+	const small = { size: 1, max_size: 1 };
+	const prey = held([100, 60], { ...small, flee: [0, 1], vel: [0, 1.2], energy: 10 });
+	const sim = await simWith(core, device, { ...SETTINGS, animalThrust: 0.6, predatorThrust: 3, predatorChase: 0 }, [
+		[], [prey], [animal([96, 60], { ...small, hue: 230, energy: 2, vel: [0, 1.2] })],
 	]);
-	await run(device, sim, ['grid', 'animals', 'predators']);
+	await run(device, sim, ['grid', 'animals', 'predators', 'commit'], 18);
+	assertEquals((await readOrgs(core, device, sim))[40].alive, 0);
+});
+
+Deno.test('momentum: a hunter starting on its plant eats it and stays finite', async () => {
+	const sim = await simWith(core, device, SETTINGS, [[plant([100, 100])], [animal([100, 100])], []]);
+	await run(device, sim, ['grid', 'plants', 'animals', 'commit']);
 	const orgs = await readOrgs(core, device, sim);
-	assertAlmostEquals(orgs[40].dir, 1 / 20, 1e-5);
-	assertAlmostEquals(orgs[70].dir, 1 / 10, 1e-5);
+	assertEquals(orgs[0].alive, 0);
+	assert([...orgs[40].pos, ...orgs[40].vel].every(Number.isFinite), JSON.stringify(orgs[40]));
+});
+
+Deno.test('momentum: a predator catches an animal fleeing in a straight line', async () => {
+	// Top speeds 0.8 against 0.6, but at energy 15 of 37.5 the predator cruises at 0.5:
+	// it closes only by matching the prey's velocity. It never gives up a chase.
+	const small = { size: 1, max_size: 1 };
+	const sim = await simWith(core, device, { ...SETTINGS, animalFear: 30, predatorChase: 0 }, [
+		[], [animal([100, 100], { ...small, energy: 10 })], [animal([75, 100], { ...small, hue: 230, energy: 15 })],
+	]);
+	await run(device, sim, ['grid', 'animals', 'predators', 'commit'], 600);
+	assertEquals((await readOrgs(core, device, sim))[40].alive, 0);
+});
+
+Deno.test('energy: a consumer with no thrust spends rest cost × mass; one accelerating spends more', async () => {
+	const costs = { animalWorkCost: 2, animalRestCost: 0.01 };
+	const spent = async (thrust) => {
+		const sim = await simWith(core, device, { ...SETTINGS, ...costs, animalThrust: thrust }, [[], [held([100, 100])], []]);
+		await run(device, sim, ['grid', 'animals']);
+		return 100 - (await readOrgs(core, device, sim))[40].energy;
+	};
+	const m = massOf({ size: 4, energy: 100 });
+	assertAlmostEquals(await spent(0), 0.01 * m, 1e-5);
+	assertAlmostEquals(await spent(0.3), 0.01 * m + 2 * 0.3 * steer(m, 0, TOP) / 2, 1e-5);
+});
+
+Deno.test('momentum: no behaviour applies more steering force than thrust', async () => {
+	// Hunting, a partner chase then keeping near, roaming and fleeing, under both roam modes, frame by frame.
+	for (const roam of ['spiral', 'wander']) {
+		const sim = await simWith(core, device, { ...SETTINGS, roam, animalFear: 30 }, [
+			[plant([60, 60])],
+			[
+				animal([20, 60]), animal([200, 60], { energy: 250 }), animal([215, 60], { sex: MALE, age: 5 }),
+				animal([100, 150], { vel: [0.5, 0.1] }), animal([300, 150]),
+			],
+			[animal([320, 150], { hue: 230 })],
+		]);
+		let before = (await readOrgs(core, device, sim)).slice(40, 45);
+		for (let frame = 0; frame < 40; frame++) {
+			await run(device, sim, ['grid', 'plants', 'animals', 'commit']);
+			const after = (await readOrgs(core, device, sim)).slice(40, 45);
+			for (const [k, a] of after.entries()) {
+				const b = before[k];
+				if (!a.alive || !b.alive || a.gen !== b.gen) continue;
+				const m = massOf(b);
+				const force = [0, 1].map((i) => m * (a.vel[i] - b.vel[i]) + SETTINGS.animalDrag * a.vel[i]);
+				assert(Math.hypot(...force) <= SETTINGS.animalThrust + 1e-4, `${roam}, animal ${k}, frame ${frame}: ${Math.hypot(...force)}`);
+			}
+			before = after;
+		}
+	}
+});
+
+Deno.test('momentum: a consumer at the minimum size stays finite and under top speed', async () => {
+	// Size 0.1 weighs about 0.02, so drag ÷ mass is over 20.
+	const tiny = held([100, 100], { size: 0.1, max_size: 0.1, energy: 0.1 });
+	const sim = await simWith(core, device, SETTINGS, [[], [tiny], []]);
+	for (let frame = 0; frame < 19; frame++) {
+		await run(device, sim, ['grid', 'animals']);
+		const o = (await readOrgs(core, device, sim))[40];
+		assert(o.vel.every(Number.isFinite) && Math.hypot(...o.vel) <= TOP + 1e-4, `frame ${frame}: ${o.vel}`);
+	}
+});
+
+Deno.test('defaults: a size-1 animal at half energy reaches 95% of top speed in one interval and spends about 0.1 a frame there', async () => {
+	const d = core.defaults();
+	const top = d.animalThrust / d.animalDrag;
+	const halfFull = held([50, 100], { size: 1, max_size: 1, energy: d.animalCapacity / 2 });
+	const sim = await simWith(core, device, { plantCap: 4, animalCap: 4, predatorCap: 2 }, [[], [halfFull], []]);
+	await run(device, sim, ['grid', 'animals'], 14);
+	const slot = sim.rows[1].base;
+	const start = (await readOrgs(core, device, sim))[slot].energy;
+	await run(device, sim, ['grid', 'animals'], 5);
+	const o = (await readOrgs(core, device, sim))[slot];
+	assert(Math.hypot(...o.vel) >= 0.95 * top, `${Math.hypot(...o.vel)} of ${top}`);
+	assertAlmostEquals((start - o.energy) / 5, 0.1, 0.02);
 });
 
 // A hungry predator 30 px from an animal; neither moves, so the chase never ends in a meal.
@@ -314,17 +496,18 @@ Deno.test('chase: a meal starts the chase count afresh', async () => {
 	assertEquals([hunter.chase, (await readU32(device, sim.counters))[DEATHS + 1]], [0, 1]);
 });
 
-Deno.test('rows: only predators give up a chase, and each consumer carries its own turning radius', () => {
-	const rows = core.speciesRows({ ...core.defaults(), predatorChase: 77, animalTurnRadius: 6, predatorTurnRadius: 23 });
-	assertEquals(rows.map((r) => [r.chase, r.turn_radius]), [[0, 0], [0, 6], [77, 23]]);
+Deno.test('rows: only predators give up a chase, and each consumer carries its own thrust and drag', () => {
+	const rows = core.speciesRows({ ...core.defaults(), predatorChase: 77, animalThrust: 0.06, predatorDrag: 0.23 });
+	assertEquals(rows.map((r) => r.chase), [0, 0, 77]);
+	assertEquals([rows[1].thrust, rows[2].drag], [0.06, 0.23]);
 });
 
 Deno.test('roam: without prey, twin consumers spiral alike but wander apart, a little each frame', async () => {
 	const headings = async (roam) => {
-		const twins = [animal([50, 50]), animal([250, 150])];
+		const twins = [animal([50, 50], { vel: [0.3, 0] }), animal([250, 150], { vel: [0.3, 0] })];
 		const sim = await simWith(core, device, { ...SETTINGS, roam }, [[], twins, []]);
 		await run(device, sim, ['grid', 'animals']);
-		return (await readOrgs(core, device, sim)).slice(40, 42).map((o) => o.dir);
+		return (await readOrgs(core, device, sim)).slice(40, 42).map((o) => heading(o.vel));
 	};
 	const [a, b] = await headings('spiral');
 	assert(a !== 0 && a === b, `${a} ${b}`);
@@ -334,18 +517,16 @@ Deno.test('roam: without prey, twin consumers spiral alike but wander apart, a l
 
 Deno.test('wrap: steering and movement take the short way across the edges', async () => {
 	const world = [370, 222];
-	const sim = await simWith(core, device, { ...SETTINGS, ...SNAP }, [
+	// At rest, with food 4 px away across the west edge and 366 px away the long way east.
+	const sim = await simWith(core, device, SETTINGS, [
 		[plant([world[0] - 2, 100])],
-		[animal([2, 100], { speed: 1, energy: 10 })],
+		[animal([2, 100], { energy: 10 })],
 		[],
 	], world);
 	await run(device, sim, ['grid', 'animals']);
-	const [a] = (await readOrgs(core, device, sim)).slice(40);
-	assertAlmostEquals(Math.abs(a.dir), Math.PI, 1e-4);
-	assertAlmostEquals(a.pos[0], 1, 1e-4);
-	await run(device, sim, ['grid', 'animals'], 2);
-	const [b] = (await readOrgs(core, device, sim)).slice(40);
-	assertAlmostEquals(b.pos[0], world[0] - 1, 1e-3);
+	assertAlmostEquals(Math.abs(heading((await readOrgs(core, device, sim))[40].vel)), Math.PI, 1e-4);
+	await run(device, sim, ['grid', 'plants', 'animals', 'commit'], 100);
+	assertEquals((await readOrgs(core, device, sim))[0].alive, 0);
 });
 
 Deno.test('mate: each animal mates at most once a frame, under contention', async () => {
@@ -366,7 +547,7 @@ Deno.test('mate: each animal mates at most once a frame, under contention', asyn
 	const initiators = [];
 	const partners = [];
 	for (let i = 40; i < 64; i++) {
-		const paid = Math.abs(orgs[i].energy - (170 - 0.2 + 90 - 80)) < 1e-3;
+		const paid = Math.abs(orgs[i].energy - (170 + 88.4 - 0.31 * 260)) < 1e-3;
 		if (paid) initiators.push(i);
 		if (locks[i * core.LOCK_WORDS + core.LOCK.owed] === 1) partners.push(i);
 	}
@@ -458,6 +639,16 @@ Deno.test('seed: 20% of plant capacity, 10% of animal capacity and 5% of predato
 	assertEquals(core.seedPopulation(v, [300, 200]).map((list) => list.length), [200, 70, 20]);
 });
 
+Deno.test('seed: each consumer starts with its start share of its own max energy', () => {
+	const v = { ...core.defaults(), animalCap: 300, predatorCap: 100, animalStartShare: 0.21, predatorStartShare: 0.13, animalSizeMutation: 0.5, predatorSizeMutation: 0.5 };
+	const rows = core.speciesRows(v);
+	const [, animals, predators] = core.seedPopulation(v, [300, 200]);
+	for (const [s, list] of [[1, animals], [2, predators]]) {
+		assert(new Set(list.map((o) => o.size)).size > 1);
+		for (const o of list) assertAlmostEquals(o.energy, rows[s].start_share * rows[s].capacity * o.size * o.size, 1e-9);
+	}
+});
+
 Deno.test('seed: tiny capacities still start two of every species', () => {
 	const v = { ...core.defaults(), plantCap: 4, animalCap: 2, predatorCap: 2 };
 	assertEquals(core.seedPopulation(v, [300, 200]).map((list) => list.length), [2, 2, 2]);
@@ -480,7 +671,7 @@ Deno.test('seed: consumer ages are staggered across the retarget interval', () =
 });
 
 Deno.test('world: a zero-height window keeps positions finite', async () => {
-	const sim = await simWith(core, device, SETTINGS, [[plant([10, 10])], [animal([50, 0], { speed: 1, energy: 10 })], []], [300, 0]);
+	const sim = await simWith(core, device, SETTINGS, [[plant([10, 10])], [animal([50, 0], { vel: [1, 0], energy: 10 })], []], [300, 0]);
 	assertEquals(sim.world, [300, 1]);
 	await run(device, sim, core.PASSES, 3);
 	const [a] = (await readOrgs(core, device, sim)).slice(40);
@@ -494,17 +685,6 @@ Deno.test('budget: a narrow grid reads each neighbour cell once', async () => {
 	const sim = await simWith(core, device, { ...SETTINGS, radius: 90, searchBudget: 30 }, [[...crowd, food], [animal([50, 20])], []], [200, 600]);
 	await run(device, sim, ['grid', 'animals']);
 	assertEquals((await readOrgs(core, device, sim))[40].focus, 20);
-});
-
-Deno.test('turn: food inside the turning circle is reached, not orbited forever', async () => {
-	// Speed 1 on a 2 px turning radius; the plant sits at that circle's centre.
-	const sim = await simWith(core, device, { ...SETTINGS, animalTurnRadius: 2 }, [
-		[plant([100, 102])],
-		[animal([100, 100], { speed: 1, energy: 50 })],
-		[],
-	]);
-	await run(device, sim, ['grid', 'plants', 'animals', 'commit'], 30);
-	assertEquals((await readOrgs(core, device, sim))[0].alive, 0);
 });
 
 const sown = async (overrides, partner = {}) => {
@@ -561,15 +741,17 @@ Deno.test('mate: animals mate with the other sex within their own hue tolerance 
 	const pair = async (overrides, sex = MALE) => {
 		const animals = [animal([100, 100], { energy: 170, age: 39, max_age: 300 }), animal([103, 100], { energy: 170, age: 39, max_age: 300, hue: 125, sex })];
 		const plants = [plant([100.4, 100]), plant([103.4, 100])];
-		const sim = await simWith(core, device, { ...SETTINGS, animalSizeMutation: 0, animalHueMutation: 0, ...overrides }, [plants, animals, []]);
+		// Max size 3 clamps the size-4 parents' young to size 3.
+		const sim = await simWith(core, device, { ...SETTINGS, animalSizeMutation: 0, animalHueMutation: 0, maxSize: 3, ...overrides }, [plants, animals, []]);
 		await run(device, sim, ['grid', 'animals', 'commit']);
 		return (await readOrgs(core, device, sim)).slice(40, 70).filter((o) => o.alive && o.age === 0);
 	};
 	const young = await pair({ animalHueTolerance: 6 });
 	assertEquals(young.length, 2);
 	for (const y of young) {
-		assert([120, 125].includes(y.hue) && y.size === 4, JSON.stringify(y));
+		assert([120, 125].includes(y.hue) && y.size === 3, JSON.stringify(y));
 		assertEquals(y.flee, CALM);
+		assertAlmostEquals(y.energy, 0.2 * 16.25 * y.size * y.size, 1e-3);
 	}
 	assertEquals((await pair({ animalHueTolerance: 3 })).length, 0);
 	assertEquals((await pair({ animalHueTolerance: 6 }, FEMALE)).length, 0);
