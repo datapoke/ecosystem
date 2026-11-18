@@ -1,0 +1,900 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Ecosystem Simulation</title>
+  <style>
+    body {
+      margin: 0;
+      padding: 0;
+      background-color: black;
+    }
+    canvas {
+      border: 0px solid black;
+      display: block;
+      margin: 0 auto;
+    }
+    #settings {
+      display: none;
+      position: fixed;
+      top: 150px;
+      left: 0;
+      /* width: 500px; */
+      /* height: 750px; */
+      text-align: right;
+      overflow-y: auto;
+      background-color: rgba(0, 0, 0, 0.8);
+      color: white;
+      padding: 10px;
+    }
+    #event-log {
+      display: none;
+      position: fixed;
+      top: 0;
+      right: 0;
+      width: 300px;
+      height: 100%;
+      overflow-y: auto;
+      background-color: rgba(0, 0, 0, 0.8);
+      color: white;
+      padding: 10px;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="ecosystem"></canvas>
+  <div id="event-log">
+    <h3>Event Log</h3>
+    <ul id="log-list"></ul>
+  </div>
+  <div id="settings">
+    <h3>Settings</h3>
+    <form>
+      <div>
+        <label for="ecopaint">Ecopaint Mode</label>
+        <input type="checkbox" id="ecopaint" />
+      </div>
+      <div>
+        <label for="plant-carrying-capacity">Plant Carrying Capacity</label>
+        <input type="number" id="plant-carrying-capacity" value="500" />
+      </div>
+      <div>
+        <label for="animal-carrying-capacity">Animal Carrying Capacity</label>
+        <input type="number" id="animal-carrying-capacity" value="500" />
+      </div>
+      <div>
+        <label for="predator-carrying-capacity">Predator Carrying Capacity</label>
+        <input type="number" id="predator-carrying-capacity" value="250" />
+      </div>
+      <div>
+        <label for="plant-max-age">Plant Max Age</label>
+        <input type="number" id="plant-max-age" value="500" />
+      </div>
+      <div>
+        <label for="animal-max-age">Animal Max Age</label>
+        <input type="number" id="animal-max-age" value="1500" />
+      </div>
+      <div>
+        <label for="predator-max-age">Predator Max Age</label>
+        <input type="number" id="predator-max-age" value="2000" />
+      </div>
+      <div>
+        <label for="animal-move-energy">Animal Move Energy</label>
+        <input type="number" id="animal-move-energy" value="0.1" />
+      </div>
+      <div>
+        <label for="predator-move-energy">Predator Move Energy</label>
+        <input type="number" id="predator-move-energy" value="0.1" />
+      </div>
+      <div>
+        <label for="animal-starting-energy">Animal Starting Energy</label>
+        <input type="number" id="animal-starting-energy" value="75" />
+      </div>
+      <div>
+        <label for="predator-starting-energy">Predator Starting Energy</label>
+        <input type="number" id="predator-starting-energy" value="150" />
+      </div>
+      <div>
+        <label for="animal-bite-size">Animal Bite Size</label>
+        <input type="number" id="animal-bite-size" value="100" />
+      </div>
+      <div>
+        <label for="predator-bite-size">Predator Bite Size</label>
+        <input type="number" id="predator-bite-size" value="200" />
+      </div>
+      <div>
+        <label for="animal-max-energy">Animal Max Energy</label>
+        <input type="number" id="animal-max-energy" value="250" />
+      </div>
+      <div>
+        <label for="predator-max-energy">Predator Max Energy</label>
+        <input type="number" id="predator-max-energy" value="500" />
+      </div>
+      <div>
+        <label for="animal-reproduction-threshold">Animal Reproduction Threshold</label>
+        <input type="number" id="animal-reproduction-threshold" value="100" />
+      </div>
+      <div>
+        <label for="predator-reproduction-threshold">Predator Reproduction Threshold</label>
+        <input type="number" id="predator-reproduction-threshold" value="200" />
+      </div>
+      <div>
+        <label for="animal-speed">Animal Speed</label>
+        <input type="number" id="animal-speed" value="1" />
+      </div>
+      <div>
+        <label for="predator-speed">Predator Speed</label>
+        <input type="number" id="predator-speed" value="1.5" />
+      </div>
+      <div>
+        <label for="start-size">Start Size</label>
+        <input type="number" id="start-size" value="5" />
+      </div>
+      <div>
+        <label for="min-size">Min Size</label>
+        <input type="number" id="min-size" value="1" />
+      </div>
+      <div>
+        <label for="max-size">Max Size</label>
+        <input type="number" id="max-size" value="20" />
+      </div>
+      <div>
+        <label for="max-size-mutation">Max Size Mutation</label>
+        <input type="number" id="max-size-mutation" value="0.5" />
+      </div>
+      <div>
+        <label for="max-color-mutation">Max Color Mutation</label>
+        <input type="number" id="max-color-mutation" value="18" />
+      </div>
+      <div>
+        <label for="animal-can-eat-size">Animal Can Eat Size</label>
+        <input type="number" id="animal-can-eat-size" value="2" />
+      </div>
+      <div>
+        <label for="predator-can-eat-size">Predator Can Eat Size</label>
+        <input type="number" id="predator-can-eat-size" value="3" />
+      </div>
+      <div>
+        <label for="animal-can-eat-color">Animal Can Eat Color</label>
+        <input type="number" id="animal-can-eat-color" value="1" />
+      </div>
+      <div>
+        <label for="predator-can-eat-color">Predator Can Eat Color</label>
+        <input type="number" id="predator-can-eat-color" value="9" />
+      </div>
+      <div>
+        <label for="default-saturation">Default Saturation</label>
+        <input type="number" id="default-saturation" value="100" />
+      </div>
+      <div>
+        <label for="default-lightness">Default Lightness</label>
+        <input type="number" id="default-lightness" value="50" />
+      </div>
+      <div>
+        <label for="complementary-colors">Complementary Colors</label>
+        <input type="number" id="complementary-colors" value="120" />
+      </div>
+    </form>
+  </div>
+  <script>
+
+    const canvas = document.getElementById('ecosystem');
+    const ctx = canvas.getContext('2d');
+
+    class Organism {
+      constructor(x, y, size, color) {
+        this.x = x;
+        this.y = y;
+        this.size = size;
+        this.color = color;
+        this.age = 0;
+      }
+    
+      draw() {
+        ctx.beginPath();
+        ctx.arc(this.x, this.y, this.size, 0, Math.PI * 2);
+        ctx.fillStyle = this.ageColor();
+        ctx.fill();
+      }
+    
+     checkBoundaries() {
+        while (this.x < 0) this.x += canvas.width;
+        while (this.x > canvas.width) this.x -= canvas.width;
+        while (this.y < 0) this.y += canvas.height;
+        while (this.y > canvas.height) this.y -= canvas.height;
+      }
+    
+      distanceTo(other) {
+        if (!other) {
+          return Infinity;
+        }
+        let dx = this.x - other.x;
+        let dy = this.y - other.y;
+        if (dx >  canvas.width  / 2) dx -= canvas.width;
+        if (dy >  canvas.height / 2) dy -= canvas.height;
+        if (dx < -canvas.width  / 2) dx += canvas.width;
+        if (dy < -canvas.height / 2) dy += canvas.height;
+        return Math.sqrt(dx * dx + dy * dy);
+      }
+
+      areSizesSimilar(size1, size2, threshold) {
+        const s_diff = Math.abs(size1 - size2);
+        return s_diff <= threshold;
+      }
+
+      areColorsSimilar(color1, color2, threshold) {
+        const regex = /hsl\((\d+),\s+(\d+)%,\s+(\d+)%\)/;
+        const match1 = color1.match(regex);
+        const match2 = color2.match(regex);
+        if (!match1 || !match2) {
+          return false;
+        }
+        const [_, h1, s1, l1] = match1;
+        const [__, h2, s2, l2] = match2;
+        const color1_rgb = this.hslToRgb(parseInt(h1), parseInt(s1) / 100, parseInt(l1) / 100);
+        const color2_rgb = this.hslToRgb(parseInt(h2), parseInt(s2) / 100, parseInt(l2) / 100);
+        const r_diff = Math.abs(color1_rgb.r - color2_rgb.r);
+        const g_diff = Math.abs(color1_rgb.g - color2_rgb.g);
+        const b_diff = Math.abs(color1_rgb.b - color2_rgb.b);
+        return r_diff <= threshold && g_diff <= threshold && b_diff <= threshold;
+      }
+
+      hslToRgb(h, s, l) {
+        const chroma = (1 - Math.abs(2 * l - 1)) * s;
+        const hPrime = h / 60;
+        const x = chroma * (1 - Math.abs((hPrime % 2) - 1));
+        let r1, g1, b1;
+        if (hPrime >= 0 && hPrime <= 1) {
+          [r1, g1, b1] = [chroma, x, 0];
+        } else if (hPrime <= 2) {
+          [r1, g1, b1] = [x, chroma, 0];
+        } else if (hPrime <= 3) {
+          [r1, g1, b1] = [0, chroma, x];
+        } else if (hPrime <= 4) {
+          [r1, g1, b1] = [0, x, chroma];
+        } else if (hPrime <= 5) {
+          [r1, g1, b1] = [x, 0, chroma];
+        } else if (hPrime <= 6) {
+          [r1, g1, b1] = [chroma, 0, x];
+        }
+        const m = l - 0.5 * chroma;
+        return { r: Math.round((r1 + m) * 255), g: Math.round((g1 + m) * 255), b: Math.round((b1 + m) * 255) };
+      }
+
+      ageColor() {
+        const baseColor = this.color;
+        const regex = /hsl\((\d+),\s+(\d+)%,\s+(\d+)%\)/;
+        const match1 = baseColor.match(regex);
+        if (!match1) {
+          alert(`baseColor: (${baseColor}) match1: (${match1})`);
+          return false;
+        }
+        const hue = match1[1];
+        let saturation = 125 - 100 * this.age / this.maxAge;
+        if (saturation > 100) saturation = 100;
+        const lightness = 60 - 40 * this.age / this.maxAge;
+        return `hsla(${hue}, ${saturation}%, ${lightness}%, 0.75)`;
+      }
+
+    }
+
+    class Plant extends Organism {
+      constructor(x, y, size, color) {
+        super(x, y, size / 2, color);
+        this.maxAge = plantMaxAge + 500 * Math.random();
+        this.growthRate = 0.01;
+        // this.growthRate = 0.025;
+        this.reproductionThreshold = size * 0.75;
+        this.maxSize = size;
+      }
+
+      grow() {
+        if (this.size < this.maxSize) {
+          this.size += this.growthRate * this.maxSize;
+        }
+        if (this.size >= this.reproductionThreshold && plants.length < plantCarryingCapacity) {
+          const partnerIndex = this.findMatingPartnerIndex();
+          if (partnerIndex !== -1) {
+            const partner = plants[partnerIndex];
+            this.reproduce(partner);
+            this.size /= 2;
+            partner.size /= 2;
+          }
+        }
+      }
+  
+      findMatingPartnerIndex() {
+        return plants.findIndex(plant => {
+          return plant !== this &&
+            plant.size >= plant.reproductionThreshold &&
+            this.areSizesSimilar(plant.maxSize, this.maxSize, maxSizeMutation) &&
+            this.areColorsSimilar(plant.color, this.color, maxColorMutation);
+        });
+      }
+
+      reproduce(partner) {
+        for (let i = 0; i < 4; i++) {
+          let childX;
+          let childY;
+          if (Math.random() < 0.10) {
+            childX = Math.random() * canvas.width;
+            childY = Math.random() * canvas.height;
+          }
+          else {
+            let distance = this.size;
+            if (distance < screenFactor * 4) distance = screenFactor * 4;
+            childX = this.x + Math.random() * distance * 20 - distance * 10;
+            childY = this.y + Math.random() * distance * 20 - distance * 10;
+          }
+          const childSize  = mutateSize(this.maxSize, maxSizeMutation / 3);
+          const childColor = mutateColor(this.color, maxColorMutation / 5);
+          const plant = new Plant(childX, childY, childSize, childColor);
+          plant.checkBoundaries();
+          plants.push(plant);
+        }
+      }
+    }
+
+    class Animal extends Organism {
+      constructor(x, y, size, color) {
+        super(x, y, size, color);
+        this.maxAge = animalMaxAge + 250 * Math.random();
+        this.energy = animalStartingEnergy;
+        this.maxEnergy = animalMaxEnergy;
+        this.reproductionThreshold = animalReproductionThreshold;
+        this.direction = Math.random() * Math.PI * 2;
+        this.speed = animalSpeed + Math.random() - 0.5;
+        this.target = null;
+      }
+
+      findClosestFood() {
+        let closestPlant    = null;
+        let closestDistance = Infinity;
+        if (this.maxEnergy - this.energy >= animalBiteSize) {
+          plants.forEach(plant => {
+            const distance   = this.distanceTo(plant);
+            const difference = Math.abs(this.size - plant.maxSize);
+            if (areColorsComplementary(this.color, plant.color, animalCanEatColor) &&
+              difference < animalCanEatSize &&
+              distance < closestDistance
+            ) {
+              closestDistance = distance;
+              closestPlant    = plant;
+            }
+          });
+        }
+        this.target = closestPlant;
+        return closestPlant;
+      }
+
+      move() {
+        let speed;
+        let closestFood = this.target;
+        if ( this.age % 20 == 0 ) {
+          closestFood = this.findClosestFood();
+        }
+        if (closestFood) {
+          let dx = closestFood.x - this.x;
+          let dy = closestFood.y - this.y;
+          if (dx >  canvas.width  / 2) dx -= canvas.width;
+          if (dy >  canvas.height / 2) dy -= canvas.height;
+          if (dx < -canvas.width  / 2) dx += canvas.width;
+          if (dy < -canvas.height / 2) dy += canvas.height;
+          this.direction = Math.atan2(dy, dx);
+        }
+        else if (this.maxEnergy - this.energy < animalBiteSize) {
+          this.direction += ((animalBiteSize - (this.maxEnergy - this.energy)) / animalBiteSize / 4) ** 2;
+        }
+        else {
+          this.direction -= (this.energy / this.maxEnergy / 4) ** 2;
+        }
+        // else {
+        //   this.direction += Math.random() * 0.5 - 0.25;
+        // }   
+        if (this.energy < this.maxEnergy * 0.25) {
+          speed = this.speed;
+        } else {
+          speed = this.speed * this.maxEnergy * 0.25 / (this.maxEnergy - (this.maxEnergy - this.energy));
+        }
+        this.x += speed * Math.cos(this.direction);
+        this.y += speed * Math.sin(this.direction);
+        this.energy -= animalMoveEnergy;
+        this.checkBoundaries();
+      }
+
+      eat(energy) {
+        this.energy += energy;
+        if (this.energy >= this.reproductionThreshold && this.age >= this.maxAge / 8) {
+          const partnerIndex = this.findMatingPartnerIndex();
+          if (partnerIndex !== -1) {
+            const partner = animals[partnerIndex];
+            this.reproduce(partner);
+            this.energy -= this.reproductionThreshold;
+            partner.energy -= this.reproductionThreshold; // Deduct energy from the partner as well
+          }
+        }
+      }
+
+      findMatingPartnerIndex() {
+        return animals.findIndex(animal => {
+          return animal !== this &&
+            // this.distanceTo(animal) < this.size + animal.size &&
+            animal.energy >= animal.reproductionThreshold &&
+            this.areSizesSimilar(animal.size, this.size, maxSizeMutation) &&
+            this.areColorsSimilar(animal.color, this.color, maxColorMutation) &&
+            animals.length < animalCarryingCapacity;
+        });
+      }
+
+      reproduce(partner) {
+        const childSize1  = mutateSize(this.size, maxSizeMutation);
+        const childSize2  = mutateSize(this.size, maxSizeMutation);
+        const childColor1 = mutateColor(this.color, maxColorMutation);
+        const childColor2 = mutateColor(this.color, maxColorMutation);
+        animals.push(new Animal(this.x, this.y, childSize1, childColor1));
+        animals.push(new Animal(this.x, this.y, childSize2, childColor2));
+      }
+
+      ageColor() {
+        const baseColor = this.color;
+        const regex = /hsl\((\d+),\s+(\d+)%,\s+(\d+)%\)/;
+        const match1 = baseColor.match(regex);
+        if (!match1) {
+          alert(`baseColor: (${baseColor}) match1: (${match1})`);
+          return false;
+        }
+        const hue      = match1[1];
+        let saturation = 125 - 100 * this.age / this.maxAge;
+        if (saturation > 100) saturation = 100;
+        let lightness;
+        let alpha;
+        if (ecopaint) {
+          let factor = 1.0 / this.size;
+          if (factor > 0.5) factor = 0.5;
+          lightness = 75 * this.energy / this.maxEnergy;
+          alpha     = factor - factor * this.energy / this.maxEnergy;
+          if (alpha < 0.1) alpha = 0.1;
+        }
+        else {
+          lightness = 60 - (40 - 40 * this.energy / this.maxEnergy);
+          alpha     = 0.75;
+        }
+        return `hsla(${hue}, ${saturation}%, ${lightness}%, ${alpha})`;
+      }
+    }
+
+    class Predator extends Animal {
+      constructor(x, y, size, color) {
+        super(x, y, size, color);
+        this.maxAge = predatorMaxAge + 500 * Math.random();
+        this.energy = predatorStartingEnergy;
+        this.maxEnergy = predatorMaxEnergy;
+        this.reproductionThreshold = predatorReproductionThreshold;
+        this.direction = Math.random() * Math.PI * 2;
+        this.speed = predatorSpeed + Math.random() - 0.5;
+        this.target = null;
+      }
+
+      findClosestFood() {
+        let closestAnimal   = null;
+        let closestDistance = Infinity;
+        if (this.maxEnergy - this.energy >= predatorBiteSize) {
+          animals.forEach(animal => {
+            const distance   = this.distanceTo(animal);
+            const difference = Math.abs(this.size - animal.size);
+            if (areColorsComplementary(this.color, animal.color, predatorCanEatColor) &&
+              difference < predatorCanEatSize &&
+              distance < closestDistance
+            ) {
+              closestDistance = distance;
+              closestAnimal   = animal;
+            }
+          });
+        }
+        this.target = closestAnimal;
+        return closestAnimal;
+      }
+
+      move() {
+        let speed;
+        let closestFood = this.target;
+        if ( this.age % 20 == 0 ) {
+          closestFood = this.findClosestFood();
+        }
+        if (closestFood) {
+          let dx = closestFood.x - this.x;
+          let dy = closestFood.y - this.y;
+          if (dx >  canvas.width  / 2) dx -= canvas.width;
+          if (dy >  canvas.height / 2) dy -= canvas.height;
+          if (dx < -canvas.width  / 2) dx += canvas.width;
+          if (dy < -canvas.height / 2) dy += canvas.height;
+          this.direction = Math.atan2(dy, dx);
+        }
+        else if (this.maxEnergy - this.energy < predatorBiteSize) {
+          this.direction -= ((predatorBiteSize - (this.maxEnergy - this.energy)) / predatorBiteSize / 4) ** 2;
+        }
+        else {
+          this.direction += (this.energy / this.maxEnergy / 4) ** 2;
+        }
+        // else {
+        //   this.direction += Math.random() * 0.5 - 0.25;
+        // }   
+        if (this.energy < this.maxEnergy * 0.25) {
+          speed = this.speed;
+        } else {
+          speed = this.speed * this.maxEnergy * 0.25 / (this.maxEnergy - (this.maxEnergy - this.energy));
+        }
+        this.x += speed * Math.cos(this.direction);
+        this.y += speed * Math.sin(this.direction);
+        this.energy -= predatorMoveEnergy;
+        this.checkBoundaries();
+      }
+
+      eat(energy) {
+        this.energy += energy;
+        if (this.energy >= this.reproductionThreshold && this.age >= this.maxAge / 6) {
+          const partnerIndex = this.findMatingPartnerIndex();
+          if (partnerIndex !== -1) {
+            const partner = predators[partnerIndex];
+            this.reproduce(partner);
+            this.energy -= this.reproductionThreshold;
+            partner.energy -= this.reproductionThreshold; // Deduct energy from the partner as well
+          }
+        }
+      }
+
+      findMatingPartnerIndex() {
+        return predators.findIndex(predator => {
+          return predator !== this &&
+            // this.distanceTo(predator) < this.size + predator.size &&
+            predator.energy >= predator.reproductionThreshold &&
+            this.areSizesSimilar(predator.size, this.size, maxSizeMutation) &&
+            this.areColorsSimilar(predator.color, this.color, maxColorMutation) &&
+            predators.length < predatorCarryingCapacity;
+        });
+      }
+
+      reproduce(partner) {
+        const childSize1  = mutateSize(this.size, maxSizeMutation);
+        const childSize2  = mutateSize(this.size, maxSizeMutation);
+        const childColor1 = mutateColor(this.color, maxColorMutation);
+        const childColor2 = mutateColor(this.color, maxColorMutation);
+        predators.push(new Predator(this.x, this.y, childSize1, childColor1));
+        predators.push(new Predator(this.x, this.y, childSize2, childColor2));
+      }
+    }
+
+    function areColorsComplementary(color1, color2, threshold) {
+      const minThreshold = complementaryColors - threshold;
+      const maxThreshold = complementaryColors + threshold;
+      const regex = /hsl\((\d+),\s+(\d+)%,\s+(\d+)%\)/;
+      const match1 = color1.match(regex);
+      const match2 = color2.match(regex);
+      if (!match1 || !match2) {
+        alert(`color1: (${color1}) color2: (${color2}) match1: (${match1}) match2: (${match2})`);
+        return false;
+      }
+      const hue1 = parseInt(match1[1]);
+      const hue2 = parseInt(match2[1]);
+      const hueDifference = Math.abs(hue1 - hue2);
+      const minHueDifference = Math.min(hueDifference, 360 - hueDifference);
+      return minHueDifference >= minThreshold && minHueDifference <= maxThreshold;
+    }
+
+    function mutateSize(baseSize, maxMutation) {
+      let childSize = baseSize + Math.random() * maxMutation * 2 - maxMutation;
+      if (childSize < minSize) childSize = minSize;
+      if (childSize > maxSize) childSize = maxSize;
+      return childSize;
+    }
+
+    function mutateColor(baseColor, maxMutation) {
+      const regex = /hsl\((\d+),\s+(\d+)%,\s+(\d+)%\)/;
+      const match1 = baseColor.match(regex);
+      if (!match1) {
+        alert(`baseColor: (${baseColor}) match1: (${match1})`);
+        return false;
+      }
+      let hue = Math.floor((parseInt(match1[1]) + randomInRange(-maxMutation, maxMutation)) % 360);
+      if (hue < 0) hue += 360;
+      const saturation = match1[2];
+      const lightness = match1[3];
+      return `hsl(${hue}, ${saturation}%, ${lightness}%)`;
+    }
+
+    function generateClusteredColor(baseHue, hueRange) {
+      let hue = Math.floor(randomInRange(baseHue - hueRange / 2, baseHue + hueRange / 2) % 360);
+      if (hue < 0) hue += 360;
+
+      return `hsl(${hue}, ${defaultSaturation}%, ${defaultLightness}%)`;
+    }
+
+    function generateComplementaryColor(baseHue) {
+      return Math.floor((baseHue + complementaryColors) % 360);
+    }
+
+    function randomInRange(min, max) {
+      return Math.random() * (max - min) + min;
+    }
+
+    function randomOrganism(type, baseHue) {
+      const x = Math.random() * canvas.width;
+      const y = Math.random() * canvas.height;
+      const size = mutateSize(startSize, maxSizeMutation);
+      const color = generateClusteredColor(baseHue, maxColorMutation);
+      return new type(x, y, size, color);
+    }
+
+    function logEvent(message) {
+      const eventLog = document.getElementById('event-log');
+      const newEvent = document.createElement('p');
+      newEvent.textContent = message;
+      eventLog.appendChild(newEvent);
+
+      // Scroll to the bottom of the event log
+      eventLog.scrollTop = eventLog.scrollHeight;
+      
+      // Remove the oldest event if there are more than 60 events
+      if (eventLog.childElementCount > 60) {
+        eventLog.removeChild(eventLog.firstChild);
+      }
+    }
+
+    function resizeCanvas() {
+      canvas.width  = window.innerWidth;
+      canvas.height = window.innerHeight;
+      screenFactor  = Math.sqrt((canvas.width * canvas.height) / (1920 * 1080));
+      if (screenFactor < 1) screenFactor = 1;
+      animalSpeed   = baseAnimalSpeed   * screenFactor;
+      predatorSpeed = basePredatorSpeed * screenFactor;
+    }
+
+    let screenFactor;
+    let baseAnimalSpeed;
+    let basePredatorSpeed;
+    let animalSpeed;
+    let predatorSpeed;
+
+    let basePlantHue;
+    let baseAnimalHue;
+    let basePredatorHue;
+    let plants;
+    let animals;
+    let predators;
+
+    let shouldShowSettings = false;
+    let ecopaint;
+    let plantCarryingCapacity;
+    let animalCarryingCapacity;
+    let predatorCarryingCapacity;
+    let plantMaxAge;
+    let animalMaxAge;
+    let predatorMaxAge;
+    let animalMoveEnergy;
+    let predatorMoveEnergy;
+    let animalStartingEnergy;
+    let predatorStartingEnergy;
+    let animalBiteSize;
+    let predatorBiteSize;
+    let animalMaxEnergy;
+    let predatorMaxEnergy;
+    let animalReproductionThreshold;
+    let predatorReproductionThreshold;
+    let startSize;
+    let minSize;
+    let maxSizeMutation;
+    let maxColorMutation;
+    let animalCanEatSize;
+    let predatorCanEatSize;
+    let animalCanEatColor;
+    let predatorCanEatColor;
+    let defaultSaturation;
+    let defaultLightness;
+    let complementaryColors;
+
+    let animationClock;
+    let animalOldAgeCount;
+    let animalStarvationCount;
+    let animalsAteCount;
+    let predatorOldAgeCount;
+    let predatorStarvationCount;
+    let predatorsAteCount;
+
+    // Create some example organisms
+    function init() {
+      basePlantHue = Math.floor(Math.random() * 360);
+      baseAnimalHue = generateComplementaryColor(basePlantHue);
+      basePredatorHue = generateComplementaryColor(baseAnimalHue);
+      plants    = Array.from({ length: 100 }, () => randomOrganism(Plant, basePlantHue));
+      animals   = Array.from({ length:  50 }, () => randomOrganism(Animal, baseAnimalHue));
+      predators = Array.from({ length:  25 }, () => randomOrganism(Predator, basePredatorHue));
+      animationClock          = 0;
+      animalOldAgeCount       = 0;
+      animalStarvationCount   = 0;
+      animalsAteCount         = 0;
+      predatorOldAgeCount     = 0;
+      predatorStarvationCount = 0;
+      predatorsAteCount       = 0;
+      if (ecopaint) {
+        ctx.fillStyle = 'black';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+      }
+    }
+
+    function checkSettings() {
+      ecopaint                      = document.getElementById('ecopaint').checked;
+      plantMaxAge                   = parseInt(document.getElementById('plant-max-age').value);
+      animalMaxAge                  = parseInt(document.getElementById('animal-max-age').value);
+      predatorMaxAge                = parseInt(document.getElementById('predator-max-age').value);
+      animalMoveEnergy              = parseFloat(document.getElementById('animal-move-energy').value);
+      predatorMoveEnergy            = parseFloat(document.getElementById('predator-move-energy').value);
+      plantCarryingCapacity         = parseInt(document.getElementById('plant-carrying-capacity').value);
+      animalCarryingCapacity        = parseInt(document.getElementById('animal-carrying-capacity').value);
+      predatorCarryingCapacity      = parseInt(document.getElementById('predator-carrying-capacity').value);
+      animalStartingEnergy          = parseFloat(document.getElementById('animal-starting-energy').value);
+      predatorStartingEnergy        = parseFloat(document.getElementById('predator-starting-energy').value);
+      animalBiteSize                = parseFloat(document.getElementById('animal-bite-size').value);
+      predatorBiteSize              = parseFloat(document.getElementById('predator-bite-size').value);
+      animalMaxEnergy               = parseFloat(document.getElementById('animal-max-energy').value);
+      predatorMaxEnergy             = parseFloat(document.getElementById('predator-max-energy').value);
+      animalReproductionThreshold   = parseFloat(document.getElementById('animal-reproduction-threshold').value);
+      predatorReproductionThreshold = parseFloat(document.getElementById('predator-reproduction-threshold').value);
+      baseAnimalSpeed               = parseFloat(document.getElementById('animal-speed').value); 
+      basePredatorSpeed             = parseFloat(document.getElementById('predator-speed').value);
+      startSize                     = parseFloat(document.getElementById('start-size').value);
+      minSize                       = parseFloat(document.getElementById('min-size').value);
+      maxSize                       = parseFloat(document.getElementById('max-size').value);
+      maxSizeMutation               = parseFloat(document.getElementById('max-size-mutation').value);
+      maxColorMutation              = parseFloat(document.getElementById('max-color-mutation').value);
+      animalCanEatSize              = maxSizeMutation / parseFloat(document.getElementById('animal-can-eat-size').value);
+      predatorCanEatSize            = maxSizeMutation / parseFloat(document.getElementById('predator-can-eat-size').value);
+      animalCanEatColor             = maxColorMutation / parseFloat(document.getElementById('animal-can-eat-color').value);
+      predatorCanEatColor           = maxColorMutation / parseFloat(document.getElementById('predator-can-eat-color').value);
+      defaultSaturation             = parseInt(document.getElementById('default-saturation').value);
+      defaultLightness              = parseInt(document.getElementById('default-lightness').value);
+      complementaryColors           = parseInt(document.getElementById('complementary-colors').value);
+    }
+
+    function showSettings() {
+      const settingsDiv = document.getElementById("settings");
+      const logDiv      = document.getElementById("event-log");
+      settingsDiv.style.display = "block";
+      logDiv.style.display      = "block";
+      shouldShowSettings        = true;
+    }
+
+    function hideSettings() {
+      const settingsDiv = document.getElementById("settings");
+      const logDiv      = document.getElementById("event-log");
+      settingsDiv.style.display = "none";
+      logDiv.style.display      = "none";
+      shouldShowSettings        = false;
+      if (ecopaint) {
+        ctx.fillStyle = 'black';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+      }
+    }
+
+    function toggleSettings() {
+      const settingsDiv = document.getElementById("settings");
+      if (shouldShowSettings) {
+        hideSettings();
+      } else {
+        showSettings();
+      }
+    }
+
+    function animate() {
+      if (shouldShowSettings) {
+        checkSettings();
+      }
+      if (! ecopaint || shouldShowSettings) {
+        ctx.fillStyle = 'black';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+      }
+      if (predators.length == 0) {
+        init();
+      }
+  
+      plants.forEach((plant, plantIndex) => {
+        plant.age++;
+        if (plant.age >= plant.maxAge) {
+          plants.splice(plantIndex, 1);
+          // logEvent(`Plant (${plantIndex}) died of old age`);
+        } else {
+          plant.grow();
+          if (! ecopaint) plant.draw();
+        }
+      });
+
+      animals.forEach((animal, animalIndex) => {
+        animal.age++;
+        if (animal.age >= animal.maxAge) {
+          animals.splice(animalIndex, 1);
+          animalOldAgeCount++;
+        } else if (animal.energy <= 0) {
+          animals.splice(animalIndex, 1);
+          animalStarvationCount++;
+        } else {
+          animal.move();
+          animal.draw();
+    
+          if (animal.maxEnergy - animal.energy >= animalBiteSize &&
+            animal.distanceTo(animal.target) <= 1
+          ) {
+            plants.forEach((plant, plantIndex) => {
+              if (animal.target === plant) {
+                plants.splice(plantIndex, 1);
+                animal.eat(animalBiteSize);
+                animalsAteCount++;
+              }
+            });
+          }
+        }
+      });
+
+      predators.forEach((predator, predatorIndex) => {
+        predator.age++;
+        if (predator.age >= predator.maxAge) {
+          predators.splice(predatorIndex, 1);
+          predatorOldAgeCount++;
+        } else if (predator.energy <= 0) {
+          predators.splice(predatorIndex, 1);
+          predatorStarvationCount++;
+        } else {
+          predator.move();
+          predator.draw();
+    
+          if (predator.maxEnergy - predator.energy >= predatorBiteSize &&
+            predator.distanceTo(predator.target) <= 1
+          ) {
+            animals.forEach((animal, animalIndex) => {
+              if (predator.target === animal) {
+                animals.splice(animalIndex, 1);
+                predator.eat(predatorBiteSize);
+                predatorsAteCount++;
+              }
+            });
+          }
+        }
+      });
+
+      if (animationClock % 60 == 0) {
+        if (animalOldAgeCount)       logEvent(`${animalOldAgeCount} animals died of old age`);
+        if (animalStarvationCount)   logEvent(`${animalStarvationCount} animals died of starvation`);
+        if (animalsAteCount)         logEvent(`${animalsAteCount} plants eaten by animals`);
+        if (predatorOldAgeCount)     logEvent(`${predatorOldAgeCount} predators died of old age`);
+        if (predatorStarvationCount) logEvent(`${predatorStarvationCount} predators died of starvation`);
+        if (predatorsAteCount)       logEvent(`${predatorsAteCount} animals eaten by predators`);
+        animalOldAgeCount       = 0;
+        animalStarvationCount   = 0;
+        animalsAteCount         = 0;
+        predatorOldAgeCount     = 0;
+        predatorStarvationCount = 0;
+        predatorsAteCount       = 0;
+      }
+  
+      if (! ecopaint || shouldShowSettings) {
+        ctx.font = '20px Arial';
+        ctx.fillStyle = 'gray';
+        ctx.fillText(`Cycles: ${animationClock}`, 10, 30);
+        ctx.fillText(`Plants: ${plants.length}`, 10, 60);
+        ctx.fillText(`Animals: ${animals.length}`, 10, 90);
+        ctx.fillText(`Predators: ${predators.length}`, 10, 120);
+      }
+
+      requestAnimationFrame(animate);
+      animationClock++;
+    }
+
+    canvas.addEventListener("click", toggleSettings);
+    window.addEventListener('resize', resizeCanvas);
+    checkSettings();
+    resizeCanvas();
+    init();
+    animate();
+
+  </script>
+</body>
+</html>

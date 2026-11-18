@@ -1,0 +1,95 @@
+import { assert, assertAlmostEquals, assertEquals } from 'jsr:@std/assert@1';
+import { gpu, loadCore, readTexture, run, simWith } from './harness.js';
+
+const core = await loadCore();
+const device = await gpu();
+
+const target = device.createTexture({ size: [80, 80], format: 'rgba8unorm', usage: GPUTextureUsage.RENDER_ATTACHMENT });
+
+// One frame of `sim` drawn at scale 2 into an 80 px trail, read back.
+function drawOnce(sim, look) {
+	const renderer = new core.Renderer(device, 'rgba8unorm');
+	renderer.resize([80, 80]);
+	renderer.attach(sim);
+	renderer.setLook({ ...core.defaults(), fade: 1, ...look }, 2);
+	const encoder = device.createCommandEncoder();
+	renderer.draw(encoder, target.createView());
+	device.queue.submit([encoder.finish()]);
+	return readTexture(device, renderer.trail, renderer.size);
+}
+
+const lit = (rgba) => rgba[0] + rgba[1] + rgba[2];
+
+Deno.test('fade: a float trail faded at 0.02 reaches true black', async () => {
+	const renderer = new core.Renderer(device, 'rgba8unorm');
+	await renderer.check();
+	renderer.resize([4, 4]);
+	renderer.setLook({ ...core.defaults(), fade: 0.02 }, 1);
+	const encoder = device.createCommandEncoder();
+	const pass = encoder.beginRenderPass({ colorAttachments: [{ view: renderer.trailView, loadOp: 'clear', clearValue: [1, 1, 1, 1], storeOp: 'store' }] });
+	for (let f = 0; f < 2000; f++) renderer.fade(pass);
+	pass.end();
+	device.queue.submit([encoder.finish()]);
+	const at = await readTexture(device, renderer.trail, renderer.size);
+	assertEquals(at(2, 2).slice(0, 3), [0, 0, 0]);
+});
+
+Deno.test('paint: a live animal leaves colour; a hidden plant leaves none until shown', async () => {
+	const world = [40, 40];
+	const plant = { pos: [30, 30], prev: [30, 30], size: 3, max_size: 3, hue: 200, max_age: 1e6 };
+	const animal = { pos: [10, 10], prev: [10, 10], size: 3, max_size: 3, hue: 80, energy: 40, max_age: 1e6, speed: 0 };
+	const sim = await simWith(core, device, { plantCap: 4, animalCap: 2, predatorCap: 2, radius: 13 }, [[plant], [animal], []], world);
+	await run(device, sim, ['grid']);
+	let at = await drawOnce(sim, { showPlants: false });
+	assert(lit(at(20, 20)) > 0, 'animal not painted');
+	assertEquals(lit(at(60, 60)), 0);
+	at = await drawOnce(sim, { showPlants: true, blend: 'normal', colour: 'solid' });
+	assert(lit(at(60, 60)) > 0, 'plant not painted');
+});
+
+Deno.test('marks: a kill flashes only when kill marks are on', async () => {
+	const world = [40, 40];
+	const predator = { pos: [10, 10], prev: [10, 10], size: 3, max_size: 3, hue: 250, energy: 100, max_age: 1e6, age: 19, speed: 0, focus: core.NONE };
+	const prey = { pos: [10.4, 10], prev: [10.4, 10], size: 3, max_size: 3, hue: 130, energy: 200, max_age: 1e6, age: 5, speed: 0, focus: core.NONE };
+	const values = { plantCap: 4, animalCap: 2, predatorCap: 2, radius: 13, predatorDietHue: 3, foodHueOffset: 120 };
+	const ring = async (markKills) => {
+		const sim = await simWith(core, device, values, [[], [prey], [predator]], world);
+		await run(device, sim, ['grid', 'plants', 'animals', 'predators', 'commit']);
+		const at = await drawOnce(sim, { blend: 'normal', markKills });
+		return lit(at(20 + 16, 20));
+	};
+	assert(await ring(true) > 0, 'no flash with kill marks on');
+	assertEquals(await ring(false), 0);
+});
+
+Deno.test('paint: crossing an edge with speed → width draws no screen-sized disc', async () => {
+	const world = [40, 40];
+	const animal = { pos: [1, 10], prev: [39, 10], size: 3, max_size: 3, hue: 80, energy: 40, max_age: 1e6, speed: 0 };
+	const sim = await simWith(core, device, { plantCap: 4, animalCap: 2, predatorCap: 2, radius: 13 }, [[], [animal], []], world);
+	await run(device, sim, ['grid']);
+	const at = await drawOnce(sim, { speedWidth: 0.5 });
+	assert(lit(at(2, 20)) > 0, 'animal not painted');
+	assertEquals(lit(at(60, 60)), 0);
+});
+
+Deno.test('paint: a shown plant painted frame after frame settles at half its colour, or 60% without additive blend', async () => {
+	const world = [40, 40];
+	const plant = { pos: [30, 30], prev: [30, 30], size: 3, max_size: 3, hue: 200, max_age: 1e6 };
+	const sim = await simWith(core, device, { plantCap: 4, animalCap: 2, predatorCap: 2, radius: 13 }, [[plant], [], []], world);
+	await run(device, sim, ['grid']);
+	// The half-float trail rounds each frame's fade, dragging the value down more as the fade shrinks.
+	const cases = [['additive', 0.03, 0.5, 0.015], ['normal', 0.03, 0.6, 0.015], ['normal', 0.2, 0.6, 0.015], ['additive', 0.005, 0.5 * (1 - 0.995 ** 400), 0.04]];
+	for (const [blend, fade, settle, tolerance] of cases) {
+		const renderer = new core.Renderer(device, 'rgba8unorm');
+		renderer.resize([80, 80]);
+		renderer.attach(sim);
+		renderer.setLook({ ...core.defaults(), fade, blend, showPlants: true }, 2);
+		for (let f = 0; f < 400; f++) {
+			const encoder = device.createCommandEncoder();
+			renderer.draw(encoder, target.createView());
+			device.queue.submit([encoder.finish()]);
+		}
+		const brightest = Math.max(...(await readTexture(device, renderer.trail, renderer.size))(60, 60).slice(0, 3));
+		assertAlmostEquals(brightest, settle, tolerance, `${blend} at fade ${fade}: a plant settled at ${brightest}`);
+	}
+});

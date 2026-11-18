@@ -1,0 +1,2089 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Ecosystem Simulation</title>
+<style>
+	html, body { margin: 0; height: 100%; background: black; overflow: hidden; }
+	canvas { display: block; width: 100vw; height: 100vh; }
+	#panel { display: none; position: fixed; top: 0; left: 0; max-height: 100vh; overflow-y: auto; box-sizing: border-box;
+		padding: 10px; background: rgba(0, 0, 0, 0.8); color: white; font: 13px system-ui, sans-serif; }
+	#panel.open { display: block; }
+	#panel fieldset { border: 1px solid #444; margin: 0 0 8px; }
+	#panel label { display: flex; justify-content: space-between; gap: 12px; margin: 3px 0; }
+	#panel input[type=number], #panel select { width: 90px; }
+	#panel .lock { background: none; border: 0; padding: 0 0 0 4px; cursor: pointer; color: white; vertical-align: middle; }
+	#panel .lock svg { display: block; width: 16px; height: 16px; }
+	#panel .lock .shackle { transform-origin: 11px 9px; transition: transform 0.15s; }
+	#panel .lock[aria-pressed=true] { opacity: 0.6; }
+	#panel .lock[aria-pressed=false] .shackle { transform: rotate(40deg); }
+	#panel .buttons { display: flex; gap: 8px; margin: 0 0 8px; }
+	#panel #presetName { flex: 1; min-width: 0; }
+	#panel #preset { width: auto; }
+	#readout { white-space: pre; color: gray; font: 16px system-ui, sans-serif; margin: 0 0 10px; }
+	#overlay { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
+		gap: 12px; background: black; color: white; font: 15px system-ui, sans-serif; padding: 24px; }
+	#overlay[hidden] { display: none; }
+	#overlay pre { white-space: pre-wrap; max-width: 80ch; }
+</style>
+</head>
+<body>
+<canvas id="ecosystem"></canvas>
+<div id="panel">
+	<div id="readout"></div>
+	<div class="buttons"><button id="reset" type="button">Reset to defaults</button><button id="restart" type="button">Restart run</button><button id="resetBreeding" type="button">Reset breeding</button></div>
+	<div class="buttons"><select id="preset"></select><input id="presetName" placeholder="Preset name"><button id="presetSave" type="button">Save</button><button id="presetDelete" type="button">Delete</button></div>
+	<form id="settings"></form>
+</div>
+<div id="overlay" hidden><pre></pre><button type="button" hidden onclick="location.reload()">Reload</button></div>
+<script type="module" id="core">
+// ---------------------------------------------------------------- layout
+
+/** DataView accessor and component count per WGSL type; each component is 4 bytes. */
+const TYPES = {
+	f32: ['Float32', 1],
+	u32: ['Uint32', 1],
+	vec2f: ['Float32', 2],
+	vec2u: ['Uint32', 2],
+};
+
+const roundUp = (n, k) => Math.ceil(n / k) * k;
+
+/**
+ * A WGSL struct and its byte packing, from one field table.
+ * A field is [name, scalar type] or [name, nested layout, count].
+ * `minAlign` raises the struct's alignment: a uniform array's elements need 16.
+ */
+export function layout(name, fields, minAlign = 4) {
+	let offset = 0;
+	let align = minAlign;
+	const members = fields.map(([key, type, count]) => {
+		const nested = typeof type !== 'string';
+		const a = nested ? 16 : 4 * TYPES[type][1];
+		const stride = nested ? roundUp(type.size, 16) : a;
+		offset = roundUp(offset, a);
+		const member = { key, type, count, offset, stride, nested };
+		offset += nested ? stride * count : stride;
+		align = Math.max(align, a);
+		return member;
+	});
+	const size = roundUp(offset, align);
+	const wgsl = `struct ${name} {\n${members
+		.map((m, k) => `  ${k === 0 && minAlign > 4 ? `@align(${minAlign}) ` : ''}${m.nested
+			? `@align(16) ${m.key}: array<${m.type.name}, ${m.count}>` : `${m.key}: ${m.type}`},`)
+		.join('\n')}\n}\n`;
+
+	function pack(values, view, base = 0) {
+		for (const m of members) {
+			const at = base + m.offset;
+			const v = values[m.key];
+			if (v === undefined) throw new Error(`${name}.${m.key} has no value`);
+			if (m.nested) {
+				v.forEach((item, i) => m.type.pack(item, view, at + i * m.stride));
+				continue;
+			}
+			const [kind, n] = TYPES[m.type];
+			for (let c = 0; c < n; c++) view[`set${kind}`](at + 4 * c, n === 1 ? v : v[c], true);
+		}
+	}
+
+	function unpack(view, base = 0) {
+		const out = {};
+		for (const m of members) {
+			const at = base + m.offset;
+			if (m.nested) {
+				out[m.key] = Array.from({ length: m.count }, (_, i) => m.type.unpack(view, at + i * m.stride));
+				continue;
+			}
+			const [kind, n] = TYPES[m.type];
+			const get = (c) => view[`get${kind}`](at + 4 * c, true);
+			out[m.key] = n === 1 ? get(0) : Array.from({ length: n }, (_, c) => get(c));
+		}
+		return out;
+	}
+
+	/** `values` packed into a fresh buffer, ready for `writeBuffer`. */
+	function bytes(values) {
+		const view = new DataView(new ArrayBuffer(size));
+		pack(values, view);
+		return view.buffer;
+	}
+
+	const zero = Object.fromEntries(members.map((m) => [
+		m.key, m.nested ? Array(m.count).fill(m.type.zero) : TYPES[m.type][1] === 1 ? 0 : [0, 0],
+	]));
+
+	const offsets = Object.fromEntries(members.map((m) => [m.key, m.offset]));
+
+	return { name, size, wgsl, pack, unpack, bytes, zero, offsets };
+}
+
+export const SPECIES = layout('Species', [
+	['base', 'u32'], ['cap', 'u32'], ['food', 'u32'], ['turn_sign', 'f32'],
+	['max_age', 'f32'], ['age_jitter', 'f32'], ['move_energy', 'f32'], ['start_energy', 'f32'],
+	['bite', 'f32'], ['max_energy', 'f32'], ['repro', 'f32'], ['speed', 'f32'],
+	['hue_mut', 'f32'], ['mate_hue', 'f32'], ['diet_hue', 'f32'], ['size_mut', 'f32'],
+	['mate_size', 'f32'], ['diet_size', 'f32'], ['mate_age', 'f32'], ['fear', 'f32'],
+	['range', 'f32'], ['chase', 'f32'], ['turn_radius', 'f32'],
+], 16);
+
+export const PARAMS = layout('Params', [
+	['world', 'vec2f'], ['frame', 'u32'], ['seed', 'u32'],
+	['grid', 'vec2u'], ['cells', 'u32'], ['total', 'u32'],
+	['radius', 'f32'], ['roam', 'u32'], ['screen_factor', 'f32'],
+	['min_size', 'f32'], ['max_size', 'f32'], ['food_offset', 'f32'], ['budget', 'u32'],
+	['plant_growth', 'f32'], ['plant_mate_size', 'f32'], ['plant_spread', 'f32'], ['plant_scatter', 'f32'],
+	['species', SPECIES, 3],
+]);
+
+export const ORG = layout('Org', [
+	['pos', 'vec2f'], ['prev', 'vec2f'], ['flee', 'vec2f'],
+	['dir', 'f32'], ['speed', 'f32'], ['energy', 'f32'], ['age', 'f32'],
+	['max_age', 'f32'], ['size', 'f32'], ['max_size', 'f32'], ['hue', 'f32'],
+	['focus', 'u32'], ['focus_gen', 'u32'], ['gen', 'u32'], ['alive', 'u32'],
+	['sex', 'u32'], ['chase', 'u32'],
+]);
+
+export const DEATH = layout('Death', [
+	['pos', 'vec2f'], ['slot', 'u32'], ['kind', 'u32'], ['hue', 'f32'], ['size', 'f32'],
+]);
+
+export const RENDER = layout('Render', [
+	['scale', 'f32'], ['fade', 'f32'], ['speed_width', 'f32'], ['exposure', 'f32'],
+	['stroke', 'u32'], ['colour', 'u32'], ['marks', 'u32'], ['plant_alpha', 'f32'],
+]);
+
+// ---------------------------------------------------------------- settings
+
+/** Per species, so all three fit one 128 MiB storage binding and one dispatch. */
+const CAPACITY_MAX = Math.floor(2 ** 27 / (3 * ORG.size));
+
+/** Shader encodings of the stroke and colour options. */
+const STROKES = { dots: 0, segments: 1 };
+const COLOURS = { hunger: 0, solid: 1 };
+
+/** Shader encodings of how a consumer steers without prey. */
+const ROAMS = { spiral: 0, wander: 1 };
+
+/** The most candidates a search reads, per unit of search budget. */
+const READS_PER_BUDGET = 8;
+
+/** How near a consumer keeps to its partner before taking the partner's heading, in px. */
+export const KEEP = 10;
+
+/** The most a wandering consumer's heading drifts in a frame, in radians. */
+export const WANDER = 0.1;
+
+/** The most a fleeing animal veers off its flee heading, in radians; it veers anew each retarget. */
+export const FLEE_JINK = Math.PI / 4;
+
+/** How far a male's food range keeps beyond its prey's fear distance and inside the sensing radius, in px. */
+export const RANGE_MARGIN = 16;
+
+/** Shader encodings of a consumer's sex; plants are all female. */
+export const SEX = { female: 0, male: 1 };
+
+/** The settings animals and predators share: defaults and breeding bounds per species, animal first. */
+const CONSUMER = [
+	{ suffix: 'MaxAge', label: 'Max age', def: [1500, 3000], min: 1, breed: [[100, 10000], [150, 10000]] },
+	{ suffix: 'MoveEnergy', label: 'Move energy', def: [0.1, 0.09], min: 0, step: 0.01, breed: [[0.05, 1], [0.05, 1]] },
+	{ suffix: 'StartEnergy', label: 'Starting energy', def: [84, 81], min: 1, breed: [[20, 150], [30, 200]] },
+	{ suffix: 'Bite', label: 'Bite', def: [140, 250], min: 1, breed: [[50, 200], [50, 250]] },
+	{ suffix: 'MaxEnergy', label: 'Max energy', def: [500, 730], min: 1, breed: [[150, 600], [200, 800]] },
+	{ suffix: 'Repro', label: 'Reproduction threshold', def: [270, 340], min: 1, breed: [[70, 600], [80, 800]] },
+	{ suffix: 'Speed', label: 'Speed', def: [0.42, 0.5], min: 0, step: 0.1, breed: [[0.3, 1.5], [0.5, 2]] },
+	{ suffix: 'HueMutation', label: 'Hue mutation (°)', def: [13, 3.9], min: 0, breed: [[3, 30], [3, 30]] },
+	{ suffix: 'HueTolerance', label: 'Mate hue tolerance (°)', def: [2.8, 3.2], min: 0, breed: [[1, 30], [1, 30]] },
+	{ suffix: 'DietHue', label: 'Diet hue tolerance (°)', def: [17, 1], min: 0, breed: [[10, 45], [1, 10]] },
+	{ suffix: 'SizeMutation', label: 'Size mutation', def: [0.1, 0.1], min: 0, step: 0.1, breed: [[0, 1], [0, 1]], unlocked: false },
+	{ suffix: 'DietSize', label: 'Diet size tolerance', def: [1.2, 0.68], min: 0, step: 0.01, breed: [[0.1, 2], [0.1, 2]] },
+	{ suffix: 'Range', label: 'Male food range when fed (px)', def: [80, 95], min: 0, breed: [[16, 112], [80, 112]] },
+	{ suffix: 'TurnRadius', label: 'Turning radius (px, 0 snaps)', def: [7, 18], min: 0, breed: [[2, 32], [2, 32]] },
+];
+
+/** The consumer species, in species-slot order after plants. */
+const CONSUMER_SPECIES = [{ prefix: 'animal', group: 'Animals' }, { prefix: 'predator', group: 'Predators' }];
+
+const consumer = ({ prefix, group }, k) => CONSUMER.map(({ suffix, def, breed, ...rest }) => ({
+	unlocked: true, ...rest, id: prefix + suffix, group, def: def[k], breed: breed[k],
+}));
+
+/**
+ * Every setting, in panel order. `apply` says what a change does:
+ * live (next frame, the default), restart (a new run) or resize (new render buffers).
+ * A `step` of 1 makes a setting a whole number. `breed` bounds what breeding may pick,
+ * and `unlocked` lets breeding pick it by default.
+ */
+export const SETTINGS = [
+	{ id: 'plantCap', group: 'Populations', label: 'Plant capacity', def: 100000, apply: 'restart', min: 4, max: CAPACITY_MAX, step: 1, breed: [5000, 150000] },
+	{ id: 'animalCap', group: 'Populations', label: 'Animal capacity', def: 100000, apply: 'restart', min: 2, max: CAPACITY_MAX, step: 1, breed: [5000, 150000] },
+	{ id: 'predatorCap', group: 'Populations', label: 'Predator capacity', def: 100000, apply: 'restart', min: 2, max: CAPACITY_MAX, step: 1, breed: [5000, 150000] },
+	{ id: 'radius', group: 'Behaviour', label: 'Sensing radius (px)', def: 128, min: 8, breed: [32, 256] },
+	{ id: 'searchBudget', group: 'Behaviour', label: 'Search budget (candidates)', def: 64, min: 1, step: 1, breed: [16, 256] },
+	{ id: 'roam', group: 'Behaviour', label: 'Without prey', def: 'wander', options: Object.keys(ROAMS) },
+	{ id: 'plantMaxAge', group: 'Plants', label: 'Max age', def: 500, min: 1, breed: [20, 10000], unlocked: true },
+	{ id: 'plantAgeJitter', group: 'Plants', label: 'Age jitter', def: 100, min: 0, breed: [0, 1000], unlocked: true },
+	{ id: 'plantGrowth', group: 'Plants', label: 'Growth (% of size/frame)', def: 3.1, min: 0, step: 0.1, breed: [0.2, 5], unlocked: true },
+	{ id: 'plantMateSize', group: 'Plants', label: 'Mating size (share)', def: 0.74, min: 0, max: 1, step: 0.05, breed: [0.5, 1], unlocked: true },
+	{ id: 'plantSpread', group: 'Plants', label: 'Seed spread (× size)', def: 25, min: 0, breed: [5, 25], unlocked: true },
+	{ id: 'plantScatter', group: 'Plants', label: 'Scattered seeds (share)', def: 0.07, min: 0, max: 1, step: 0.01, breed: [0.01, 0.5], unlocked: true },
+	{ id: 'plantHueMutation', group: 'Plants', label: 'Hue mutation (°)', def: 2.9, min: 0, step: 0.1, breed: [0, 10], unlocked: true },
+	{ id: 'plantHueTolerance', group: 'Plants', label: 'Mate hue tolerance (°)', def: 1, min: 0, breed: [1, 30], unlocked: true },
+	{ id: 'plantSizeMutation', group: 'Plants', label: 'Size mutation', def: 0.01, min: 0, step: 0.01, breed: [0, 0.3], unlocked: false },
+	{ id: 'plantSizeTolerance', group: 'Plants', label: 'Mate size tolerance', def: 0.13, min: 0, step: 0.1, breed: [0, 1], unlocked: true },
+	...CONSUMER_SPECIES.flatMap(consumer),
+	{ id: 'animalFear', group: 'Animals', label: 'Fear distance (px)', def: 66, min: 0, breed: [0, 128], unlocked: true },
+	{ id: 'predatorChase', group: 'Predators', label: 'Chase limit (frames, 0 never)', def: 120, min: 0, step: 1, breed: [40, 400], unlocked: true },
+	{ id: 'startSize', group: 'Evolution', label: 'Start size', def: 1, apply: 'restart', min: 0.1, step: 0.1, breed: [0.5, 5] },
+	{ id: 'minSize', group: 'Evolution', label: 'Min size', def: 0.1, min: 0.1, step: 0.1, breed: [0.1, 2] },
+	{ id: 'maxSize', group: 'Evolution', label: 'Max size', def: 2, min: 0.1, step: 0.1, breed: [2, 20] },
+	{ id: 'foodHueOffset', group: 'Evolution', label: 'Food hue offset (°)', def: 120, apply: 'restart', options: [120, 180] },
+	{ id: 'breed', group: 'Breeding', label: 'Breed settings', def: false },
+	{ id: 'resolution', group: 'Rendering', label: 'Resolution', def: 1, apply: 'resize', min: 0.25, max: 1, step: 0.25, breed: [0.25, 1] },
+	{ id: 'fade', group: 'Rendering', label: 'Fade', def: 0.005, min: 0, max: 1, step: 0.005, breed: [0, 0.1] },
+	{ id: 'stroke', group: 'Rendering', label: 'Stroke', def: 'segments', options: Object.keys(STROKES) },
+	{ id: 'speedWidth', group: 'Rendering', label: 'Speed → width', def: 0, min: 0, step: 0.1, breed: [0, 3] },
+	{ id: 'blend', group: 'Rendering', label: 'Blend', def: 'additive', options: ['normal', 'additive'] },
+	{ id: 'colour', group: 'Rendering', label: 'Colour', def: 'hunger', options: Object.keys(COLOURS) },
+	{ id: 'exposure', group: 'Rendering', label: 'Exposure', def: 0.5, min: 0, step: 0.1, breed: [0.25, 2] },
+	{ id: 'showPlants', group: 'Rendering', label: 'Show plants', def: true },
+	{ id: 'markKills', group: 'Rendering', label: 'Mark kills', def: false },
+	{ id: 'markStarvation', group: 'Rendering', label: 'Mark starvation', def: false },
+	{ id: 'markBirths', group: 'Rendering', label: 'Mark births', def: false },
+].map((s) => ({ apply: 'live', ...s }));
+
+/** The settings breeding may change, in panel order: all but the breed flag. */
+export const GENES = SETTINGS.filter((s) => s.id !== 'breed');
+
+/** The defaults, with `unlocked` listing the genes breeding changes. */
+export function defaults() {
+	return {
+		...Object.fromEntries(SETTINGS.map((s) => [s.id, s.def])),
+		unlocked: GENES.filter((g) => g.unlocked).map((g) => g.id),
+	};
+}
+
+/** A raw form value made valid for `setting`; a blank or unparsable number keeps `previous`. */
+export function normalize(setting, raw, previous) {
+	if (typeof setting.def === 'boolean') return Boolean(raw);
+	if (setting.options) return setting.options.find((o) => String(o) === String(raw)) ?? previous;
+	let n = Number.parseFloat(raw);
+	if (!Number.isFinite(n)) return previous;
+	if (setting.step === 1) n = Math.floor(n);
+	if (setting.min !== undefined) n = Math.max(setting.min, n);
+	if (setting.max !== undefined) n = Math.min(setting.max, n);
+	return n;
+}
+
+/** The set of `apply` effects among the settings that differ. */
+export function changeEffect(before, after) {
+	return new Set(SETTINGS.filter((s) => before[s.id] !== after[s.id]).map((s) => s.apply));
+}
+
+// ---------------------------------------------------------------- breeding
+
+/** `x` to 2 decimal places, or to as many as `step` has when it has more. */
+const rounded = (x, step = 1) => {
+	const k = 10 ** Math.max(2, Math.ceil(-Math.log10(step)));
+	return Math.round(x * k) / k;
+};
+
+/** The genes `values` leaves unlocked. */
+const unlockedGenes = (values) => GENES.filter(({ id }) => values.unlocked.includes(id));
+
+/** Just the unlocked genes of `values`. */
+export function genome(values) {
+	return Object.fromEntries(unlockedGenes(values).map(({ id }) => [id, values[id]]));
+}
+
+/**
+ * `values` with every unlocked number in bounds, and start + bite < repro < max energy
+ * for each consumer as far as the unlocked energy settings allow.
+ */
+export function repair(values) {
+	const v = { ...values };
+	const genes = unlockedGenes(values);
+	const free = new Set(genes.map((g) => g.id));
+	for (const { id, breed, step } of genes) {
+		if (!breed) continue;
+		const x = Math.min(breed[1], Math.max(breed[0], v[id]));
+		v[id] = step === 1 ? Math.round(x) : rounded(x, step);
+	}
+	for (const { prefix: p } of CONSUMER_SPECIES) {
+		const [start, bite, repro, max] = ['StartEnergy', 'Bite', 'Repro', 'MaxEnergy'].map((s) => p + s);
+		const meal = () => v[start] + v[bite];
+		if (free.has(max)) v[max] = Math.max(v[max], rounded(meal() + 20), free.has(repro) ? 0 : v[repro] + 1);
+		// A locked threshold leaves the meal to give way, bite first.
+		let excess = meal() - (free.has(repro) ? v[max] - 2 : v[repro] - 1);
+		for (const g of genes.filter((g) => g.id === bite || g.id === start).reverse()) {
+			const cut = Math.max(0, Math.min(excess, v[g.id] - g.breed[0]));
+			v[g.id] = rounded(v[g.id] - cut);
+			excess -= cut;
+		}
+		if (free.has(repro)) v[repro] = Math.min(v[max] - 1, Math.max(rounded(meal() + 1), v[repro]));
+	}
+	return v;
+}
+
+const FALSE_START = 6000;
+const POOL = 8;
+const REPLAY_EVERY = 3;
+const REPLAY_TOP = 4;
+const BREEDING_KEY = 'ecosystem.breeding';
+
+/** Mean of frames × (1 − pinned) over `runs`, with false starts weighing a quarter. */
+export function score(runs) {
+	let total = 0, weight = 0;
+	for (const { frames, pinned } of runs) {
+		const w = frames < FALSE_START ? 0.25 : 1;
+		total += w * frames * (1 - pinned);
+		weight += w;
+	}
+	return weight ? total / weight : 0;
+}
+
+const gaussian = (random) => Math.sqrt(-2 * Math.log(1 - random())) * Math.cos(2 * Math.PI * random());
+
+/** The best genomes so far, their runs, and the genome for the next run. */
+export class Breeder {
+	constructor(state = { pool: [], runs: 0, best: 0 }, random = Math.random) {
+		Object.assign(this, state, { random });
+	}
+
+	get state() {
+		return { pool: this.pool, runs: this.runs, best: this.best };
+	}
+
+	/** Add an ended run to its genome's entry and keep the best `POOL` entries. */
+	record(values, run) {
+		const g = genome(values);
+		const key = JSON.stringify(g);
+		let entry = this.pool.find((e) => JSON.stringify(e.genome) === key);
+		if (!entry) this.pool.push(entry = { genome: g, runs: [] });
+		entry.runs.push(run);
+		entry.score = score(entry.runs);
+		this.pool.sort((a, b) => b.score - a.score);
+		this.pool.length = Math.min(this.pool.length, POOL);
+		this.best = Math.max(this.best, run.frames);
+	}
+
+	/** `values` with the next run's unlocked genes: a replay every third run, otherwise a repaired child. */
+	next(values) {
+		if (!this.pool.length) return values;
+		if ((this.runs + 1) % REPLAY_EVERY) return this.spawn(values);
+		this.runs++;
+		const replay = this.pool.slice(0, REPLAY_TOP).reduce((a, b) => b.runs.length < a.runs.length ? b : a);
+		return repair({ ...values, ...genome({ ...values, ...replay.genome }) });
+	}
+
+	/** `values` with a repaired child's unlocked genes, bred from the pool, or from `values` when the pool is empty. */
+	spawn(values) {
+		this.runs++;
+		const own = genome(values);
+		const parent = () => this.pool.length ? { ...own, ...this.pick() } : own;
+		return repair({ ...values, ...this.child(parent(), parent(), unlockedGenes(values)) });
+	}
+
+	pick() {
+		const one = () => this.pool[Math.floor(this.random() * this.pool.length)];
+		const [x, y] = [one(), one()];
+		return (x.score >= y.score ? x : y).genome;
+	}
+
+	/** Numbers blend and drift within their bounds; a choice comes from a parent or, by mutation, at random. */
+	child(a, b, genes) {
+		const c = {};
+		for (const { id, breed, options = [false, true] } of genes) {
+			if (!breed) {
+				c[id] = this.random() < 0.3 ? options[Math.floor(this.random() * options.length)] : (this.random() < 0.5 ? a : b)[id];
+				continue;
+			}
+			const [lo, hi] = breed;
+			c[id] = this.random() < 0.5 ? (this.random() < 0.5 ? a : b)[id] : a[id] + (1.5 * this.random() - 0.25) * (b[id] - a[id]);
+			if (this.random() < 0.3) c[id] += 0.1 * (hi - lo) * gaussian(this.random);
+		}
+		return c;
+	}
+}
+
+/** The data saved under `key`, or null when there is none or `storage()` throws. */
+export function readStore(storage, key) {
+	let raw;
+	try {
+		raw = storage().getItem(key);
+	} catch {
+		return null;
+	}
+	return raw === null ? null : JSON.parse(raw);
+}
+
+/** The per-species settings that replaced each setting the species once shared. */
+const SPLIT = {
+	hueMutation: ['animalHueMutation', 'predatorHueMutation'],
+	mateHue: ['plantHueTolerance', 'animalHueTolerance', 'predatorHueTolerance'],
+	sizeMutation: ['plantSizeTolerance', 'animalSizeMutation', 'predatorSizeMutation'],
+};
+const successors = (id) => SPLIT[id] ?? [id];
+const SETTING_IDS = new Set(SETTINGS.map((s) => s.id));
+
+/** Locks saved by an earlier page, in today's names and panel order. */
+const upgradeUnlocked = (unlocked) => {
+	const ids = new Set(unlocked.flatMap(successors));
+	return GENES.map((g) => g.id).filter((id) => ids.has(id));
+};
+
+/** Settings saved by an earlier page, in today's names: a shared setting goes to each successor, a removed one is dropped. */
+export function upgrade(values) {
+	const v = {};
+	for (const [id, x] of Object.entries(values)) for (const s of successors(id)) if (SETTING_IDS.has(s)) v[s] = x;
+	if (values.unlocked) v.unlocked = upgradeUnlocked(values.unlocked);
+	return v;
+}
+
+/** A saved breeding state, upgraded; one saved before locks bred the genes that start unlocked. */
+export function loadBreeding(saved) {
+	if (!saved) return saved;
+	const { breeder, live, unlocked } = saved;
+	return {
+		...saved,
+		unlocked: unlocked ? upgradeUnlocked(unlocked) : defaults().unlocked,
+		breeder: { ...breeder, pool: breeder.pool.map((e) => ({ ...e, genome: upgrade(e.genome) })) },
+		live: live && { ...live, genome: upgrade(live.genome) },
+	};
+}
+
+/** Save `data` under `key`, or remove it when null; without storage, it lasts the session. */
+export function writeStore(storage, key, data) {
+	try {
+		if (data === null) storage().removeItem(key);
+		else storage().setItem(key, JSON.stringify(data));
+	} catch {
+		// Storage is unavailable: blocked site data, a private window, or a full quota.
+	}
+}
+
+/** Where the running simulation is saved, and how often. */
+const SNAPSHOT_KEY = 'current';
+const PERSIST_EVERY = 60_000;
+
+/** The page's database, holding one `snapshots` store. */
+export function openSnapshots(database) {
+	return new Promise((resolve, reject) => {
+		const request = database().open('ecosystem', 1);
+		request.onupgradeneeded = () => request.result.createObjectStore('snapshots');
+		request.onsuccess = () => resolve(request.result);
+		request.onerror = () => reject(request.error);
+	});
+}
+
+/** The result of the request `act` makes on the snapshots store of `db`, a promised database. */
+export async function snapshots(db, mode, act) {
+	const store = (await db).transaction('snapshots', mode).objectStore('snapshots');
+	return new Promise((resolve, reject) => {
+		const request = act(store);
+		request.onsuccess = () => resolve(request.result);
+		request.onerror = () => reject(request.error);
+	});
+}
+
+// ---------------------------------------------------------------- presets
+
+/** The built-in presets, as overrides on the defaults. */
+export const PRESETS = {
+	'Default': {},
+};
+
+const PRESETS_KEY = 'ecosystem.presets';
+
+/** The settings preset `name` stands for, keeping the current breed flag and locks. */
+export function presetValues(name, saved, current) {
+	return { ...defaults(), ...upgrade((Object.hasOwn(PRESETS, name) ? PRESETS : saved)[name]), breed: current.breed, unlocked: current.unlocked };
+}
+
+/** `saved` with `values` stored as `name`, or null for a blank or built-in name. */
+export function savePreset(saved, name, values) {
+	if (!name || Object.hasOwn(PRESETS, name)) return null;
+	const { breed: _breed, unlocked: _unlocked, ...kept } = values;
+	return { ...saved, [name]: kept };
+}
+
+/** `saved` without `name`, or null when `name` is built in or not saved. */
+export function deletePreset(saved, name) {
+	if (!Object.hasOwn(saved, name)) return null;
+	const { [name]: _gone, ...rest } = saved;
+	return rest;
+}
+
+// ---------------------------------------------------------------- shaders
+
+/** Counter slots: free-stack tops, then birth counts, then death counts, one per species. */
+export const FREE = 0;
+export const BIRTHS = 3;
+export const DEATHS = 6;
+export const COUNTERS = 9;
+export const NONE = 0xffffffff;
+/** Words per organism in the locks buffer, and the word each lock uses. */
+export const LOCK_WORDS = 3;
+export const LOCK = { claimed: 0, mated: 1, owed: 2 };
+/** Frames between food searches; ages stagger which frame each organism searches on. */
+export const RETARGET = 20;
+const WG = 64;
+const TILE = 256;
+
+const COMMON = `
+${SPECIES.wgsl}${PARAMS.wgsl}${ORG.wgsl}${DEATH.wgsl}
+const FREE = ${FREE}u;
+const BIRTHS = ${BIRTHS}u;
+const DEATHS = ${DEATHS}u;
+const NONE = ${NONE}u;
+const LOCK_WORDS = ${LOCK_WORDS}u;
+const CLAIMED = ${LOCK.claimed}u;
+const MATED = ${LOCK.mated}u;
+const OWED = ${LOCK.owed}u;
+const DIED_AGE = 0u;
+const DIED_STARVED = 1u;
+const DIED_EATEN = 2u;
+
+@group(0) @binding(0) var<uniform> params: Params;
+
+fn lock(i: u32, word: u32) -> u32 {
+  return i * LOCK_WORDS + word;
+}
+
+fn species_of(i: u32) -> u32 {
+  if (i >= params.species[2].base) { return 2u; }
+  if (i >= params.species[1].base) { return 1u; }
+  return 0u;
+}
+
+fn grid_cell(p: vec2f) -> vec2u {
+  let c = vec2u(max(p, vec2f(0.0)) / (params.world / vec2f(params.grid)));
+  return min(c, params.grid - 1u);
+}
+
+fn cell_index(s: u32, c: vec2u) -> u32 {
+  return s * params.cells + c.y * params.grid.x + c.x;
+}
+
+fn wrap(p: vec2f) -> vec2f {
+  return p - params.world * floor(p / params.world);
+}
+
+fn wrap_delta(d: vec2f) -> vec2f {
+  return d - params.world * round(d / params.world);
+}
+
+fn hue_dist(a: f32, b: f32) -> f32 {
+  let d = abs(a - b) % 360.0;
+  return min(d, 360.0 - d);
+}
+
+fn pcg(v: u32) -> u32 {
+  let s = v * 747796405u + 2891336453u;
+  let w = ((s >> ((s >> 28u) + 4u)) ^ s) * 277803737u;
+  return (w >> 22u) ^ w;
+}
+
+fn rand(state: ptr<function, u32>) -> f32 {
+  *state = pcg(*state);
+  return f32(*state) / 4294967296.0;
+}
+
+fn seed_for(i: u32, salt: u32) -> u32 {
+  return pcg(i ^ pcg(params.frame ^ pcg(params.seed ^ salt)));
+}
+`;
+
+// Each entry point gets its own module declaring exactly the bindings it uses,
+// so its bind group can be read off its source.
+
+// After the world shrinks, organisms outside it come back in.
+const REWRAP = COMMON + `
+@group(0) @binding(1) var<storage, read_write> orgs: array<Org>;
+
+@compute @workgroup_size(${WG})
+fn main(@builtin(global_invocation_id) g: vec3u) {
+  if (g.x >= params.total || orgs[g.x].alive == 0u) { return; }
+  let p = wrap(orgs[g.x].pos);
+  if (any(p != orgs[g.x].pos)) {
+    orgs[g.x].pos = p;
+    orgs[g.x].prev = p;
+  }
+}
+`;
+
+const GRID_COUNT = COMMON + `
+@group(0) @binding(1) var<storage, read> orgs: array<Org>;
+@group(0) @binding(4) var<storage, read_write> cell_count: array<atomic<u32>>;
+@group(0) @binding(6) var<storage, read_write> rank: array<u32>;
+
+@compute @workgroup_size(${WG})
+fn main(@builtin(global_invocation_id) g: vec3u) {
+  if (g.x >= params.total || orgs[g.x].alive == 0u) { return; }
+  let c = cell_index(species_of(g.x), grid_cell(orgs[g.x].pos));
+  rank[g.x] = atomicAdd(&cell_count[c], 1u);
+}
+`;
+
+const TILE_SCAN = `
+var<workgroup> tile: array<u32, ${TILE}>;
+
+// Inclusive prefix sum of tile, in place, across the workgroup.
+fn scan_tile(l: u32) {
+  workgroupBarrier();
+  for (var off = 1u; off < ${TILE}u; off = off * 2u) {
+    var add = 0u;
+    if (l >= off) { add = tile[l - off]; }
+    workgroupBarrier();
+    tile[l] = tile[l] + add;
+    workgroupBarrier();
+  }
+}
+`;
+
+const SCAN_BLOCKS = COMMON + TILE_SCAN + `
+@group(0) @binding(4) var<storage, read> cell_count: array<u32>;
+@group(0) @binding(5) var<storage, read_write> cell_start: array<u32>;
+@group(0) @binding(8) var<storage, read_write> blocks: array<u32>;
+
+@compute @workgroup_size(${TILE})
+fn main(@builtin(local_invocation_index) l: u32, @builtin(workgroup_id) w: vec3u) {
+  let n = params.cells * 3u;
+  let i = w.x * ${TILE}u + l;
+  var v = 0u;
+  if (i < n) { v = cell_count[i]; }
+  tile[l] = v;
+  scan_tile(l);
+  if (i < n) { cell_start[i] = tile[l] - v; }
+  if (l == ${TILE - 1}u) { blocks[w.x] = tile[l]; }
+}
+`;
+
+const SCAN_SUMS = COMMON + TILE_SCAN + `
+@group(0) @binding(8) var<storage, read_write> blocks: array<u32>;
+
+@compute @workgroup_size(${TILE})
+fn main(@builtin(local_invocation_index) l: u32) {
+  let nb = (params.cells * 3u + ${TILE - 1}u) / ${TILE}u;
+  let per = (nb + ${TILE - 1}u) / ${TILE}u;
+  var sum = 0u;
+  for (var k = 0u; k < per; k++) {
+    let j = l * per + k;
+    if (j < nb) { sum += blocks[j]; }
+  }
+  tile[l] = sum;
+  scan_tile(l);
+  var running = tile[l] - sum;
+  for (var k = 0u; k < per; k++) {
+    let j = l * per + k;
+    if (j < nb) {
+      let b = blocks[j];
+      blocks[j] = running;
+      running += b;
+    }
+  }
+}
+`;
+
+const SCAN_ADD = COMMON + `
+@group(0) @binding(4) var<storage, read> cell_count: array<u32>;
+@group(0) @binding(5) var<storage, read_write> cell_start: array<u32>;
+@group(0) @binding(8) var<storage, read> blocks: array<u32>;
+
+@compute @workgroup_size(${TILE})
+fn main(@builtin(local_invocation_index) l: u32, @builtin(workgroup_id) w: vec3u) {
+  let n = params.cells * 3u;
+  let i = w.x * ${TILE}u + l;
+  if (i >= n) { return; }
+  let start = cell_start[i] + blocks[w.x];
+  cell_start[i] = start;
+  if (i == n - 1u) { cell_start[n] = start + cell_count[i]; }
+}
+`;
+
+const GRID_SCATTER = COMMON + `
+@group(0) @binding(1) var<storage, read> orgs: array<Org>;
+@group(0) @binding(5) var<storage, read> cell_start: array<u32>;
+@group(0) @binding(6) var<storage, read> rank: array<u32>;
+@group(0) @binding(7) var<storage, read_write> sorted: array<u32>;
+
+@compute @workgroup_size(${WG})
+fn main(@builtin(global_invocation_id) g: vec3u) {
+  if (g.x >= params.total || orgs[g.x].alive == 0u) { return; }
+  let c = cell_index(species_of(g.x), grid_cell(orgs[g.x].pos));
+  sorted[cell_start[c] + rank[g.x]] = g.x;
+}
+`;
+
+/** Shared by the plant and consumer kernels: locks, events and the block search. */
+const LIFE = COMMON + `
+@group(0) @binding(1) var<storage, read_write> orgs: array<Org>;
+@group(0) @binding(2) var<storage, read_write> locks: array<atomic<u32>>;
+@group(0) @binding(3) var<storage, read_write> counters: array<atomic<u32>>;
+@group(0) @binding(5) var<storage, read> cell_start: array<u32>;
+@group(0) @binding(7) var<storage, read> sorted: array<u32>;
+@group(0) @binding(10) var<storage, read_write> births: array<Org>;
+@group(0) @binding(11) var<storage, read_write> deaths: array<Death>;
+
+// The first caller wins; an organism dies or is eaten at most once per frame.
+fn claim(i: u32) -> bool {
+  return atomicExchange(&locks[lock(i, CLAIMED)], 1u) == 0u;
+}
+
+fn claimed(i: u32) -> bool {
+  return atomicLoad(&locks[lock(i, CLAIMED)]) != 0u;
+}
+
+// At most one mating per organism per frame.
+fn try_mate(i: u32) -> bool {
+  return atomicMax(&locks[lock(i, MATED)], params.frame + 1u) < params.frame + 1u;
+}
+
+// Lower slot first, so two organisms that pick each other form one pair.
+fn try_pair(i: u32, j: u32) -> bool {
+  return try_mate(min(i, j)) && try_mate(max(i, j));
+}
+
+// A partner's share of a mating, settled on its own next step.
+fn owe(j: u32) {
+  atomicStore(&locks[lock(j, OWED)], 1u);
+}
+
+fn collect_owed(i: u32) -> bool {
+  return atomicExchange(&locks[lock(i, OWED)], 0u) == 1u;
+}
+
+fn die(s: u32, i: u32, kind: u32) {
+  let sp = params.species[s];
+  let k = atomicAdd(&counters[DEATHS + s], 1u);
+  if (k < sp.cap) {
+    let o = orgs[i];
+    deaths[sp.base + k] = Death(o.pos, i, kind, o.hue, o.size);
+  }
+}
+
+fn spawn(s: u32, child: Org) {
+  let sp = params.species[s];
+  let k = atomicAdd(&counters[BIRTHS + s], 1u);
+  if (k < sp.cap) { births[sp.base + k] = child; }
+}
+
+fn mutate_size(size: f32, m: f32, r: ptr<function, u32>) -> f32 {
+  return clamp(size + rand(r) * m * 2.0 - m, params.min_size, params.max_size);
+}
+
+fn mutate_hue(hue: f32, m: f32, r: ptr<function, u32>) -> f32 {
+  let h = (hue + rand(r) * m * 2.0 - m) % 360.0;
+  return select(h, h + 360.0, h < 0.0);
+}
+
+const SEARCH_FOOD = 0u;
+const SEARCH_MATE = 1u;
+const SEARCH_THREAT = 2u;
+const SEARCH_PARTNER = 3u;
+const FEMALE = ${SEX.female}u;
+const MALE = ${SEX.male}u;
+// A push shorter than this is one whose threats cancel out.
+const CANCELLED = 1e-6;
+
+// The summed push away from every threat the last threat search accepted.
+var<private> threat_push: vec2f;
+
+fn edible(eater: Org, s: u32, food: Org) -> bool {
+  let sp = params.species[s];
+  let hd = hue_dist(eater.hue, food.hue);
+  return abs(eater.size - food.max_size) < sp.diet_size
+    && hd >= params.food_offset - sp.diet_hue && hd <= params.food_offset + sp.diet_hue;
+}
+
+// The species that eats species s, or NONE.
+fn eater_of(s: u32) -> u32 {
+  for (var t = 0u; t < 3u; t++) {
+    if (params.species[t].food == s) { return t; }
+  }
+  return NONE;
+}
+
+// Whether o, of species s, accepts j of species t, the species it searches.
+fn accepts(mode: u32, s: u32, t: u32, i: u32, o: Org, j: u32) -> bool {
+  let p = orgs[j];
+  if (j == i || claimed(j)) { return false; }
+  if (mode == SEARCH_FOOD) { return edible(o, s, p); }
+  if (mode == SEARCH_THREAT) { return edible(p, t, o); }
+  let sp = params.species[s];
+  if (s == 0u) {
+    return p.size >= params.plant_mate_size * p.max_size
+      && abs(p.max_size - o.max_size) <= sp.mate_size
+      && hue_dist(p.hue, o.hue) <= sp.mate_hue;
+  }
+  return (mode == SEARCH_PARTNER || p.energy >= sp.repro)
+    && p.sex != o.sex
+    && abs(p.size - o.size) <= sp.mate_size
+    && hue_dist(p.hue, o.hue) <= sp.mate_hue;
+}
+
+// Share of block cell k inside a 2-cell square centred on f: 1 − f, 1, f.
+fn overlap(k: u32, span: u32, f: f32) -> f32 {
+  if (span < 3u) { return 1.0; }
+  return select(select(f, 1.0, k == 1u), 1.0 - f, k == 0u);
+}
+
+// Food: the nearest acceptable organism of the food species within the radius.
+// Mate: the first acceptable organism of the same species within the radius.
+// Threat: an organism able to eat it within its fear distance and the radius;
+// it sums every such organism's push away into threat_push.
+// Partner: the nearest of its species it could mate with, fed or not, within the radius.
+fn search(mode: u32, s: u32, i: u32, o: Org) -> u32 {
+  var t = s;
+  var best_d = params.radius;
+  if (mode == SEARCH_FOOD) { t = params.species[s].food; }
+  if (mode == SEARCH_THREAT) {
+    threat_push = vec2f(0.0);
+    t = eater_of(s);
+    best_d = min(params.species[s].fear, best_d);
+  }
+  if (t == NONE) { return NONE; }
+  // A cell spans at least the radius, so the 3×3 block round home holds the circle.
+  let g = vec2i(params.grid);
+  // A grid under 3 cells wide wraps onto itself: walk distinct cells only.
+  let span = min(vec2u(3u), params.grid);
+  let corner = vec2i(grid_cell(o.pos)) - vec2i(span / 3u);
+  let cells = span.x * span.y;
+  let f = fract(o.pos / (params.world / vec2f(params.grid)));
+  var first: array<u32, 9>;
+  var count: array<u32, 9>;
+  var total = 0u;
+  var near = 0.0;
+  for (var c = 0u; c < cells; c++) {
+    let k = vec2u(c % span.x, c / span.x);
+    let ci = cell_index(t, vec2u((corner + vec2i(k) + g) % g));
+    first[c] = cell_start[ci];
+    count[c] = cell_start[ci + 1u] - first[c];
+    total += count[c];
+    near += f32(count[c]) * overlap(k.x, span.x, f.x) * overlap(k.y, span.y, f.y);
+  }
+  // Each candidate is examined with chance q, smooth in o.pos: no cell edge shows.
+  let q = min(1.0, f32(params.budget) / max(near, 1.0));
+  var r = seed_for(i, 8u + mode);
+  let start = pcg(r) % max(total, 1u);
+  let skip = log(1.0 - q);
+  var best = NONE;
+  var n = 0u;
+  for (var reads = 0u; reads < ${READS_PER_BUDGET}u * params.budget; reads++) {
+    if (q < 1.0) { n += u32(min(log(1.0 - rand(&r)) / skip, f32(total))); }
+    if (n >= total) { break; }
+    var k = (start + n) % total;
+    n++;
+    var c = 0u;
+    while (k >= count[c]) {
+      k -= count[c];
+      c++;
+    }
+    let j = sorted[first[c] + k];
+    let delta = wrap_delta(orgs[j].pos - o.pos);
+    let d = length(delta);
+    if (d <= best_d && accepts(mode, s, t, i, o, j)) {
+      if (mode == SEARCH_MATE) { return j; }
+      best = j;
+      // The limit stays fixed, so a threat read after a nearer one counts.
+      if (mode == SEARCH_THREAT) {
+        threat_push -= delta / max(d, 1e-6) * (1.0 - d / params.species[s].fear);
+        continue;
+      }
+      best_d = d;
+    }
+  }
+  return best;
+}
+`;
+
+const PLANTS = LIFE + `
+fn plant_child(o: Org, r: ptr<function, u32>) -> Org {
+  let sp = params.species[0];
+  var c: Org;
+  if (rand(r) < params.plant_scatter) {
+    c.pos = vec2f(rand(r), rand(r)) * params.world;
+  } else {
+    let d = max(o.size, params.screen_factor * 4.0);
+    c.pos = wrap(o.pos + (vec2f(rand(r), rand(r)) * 2.0 - 1.0) * params.plant_spread * d);
+  }
+  let size = mutate_size(o.max_size, sp.size_mut, r);
+  c.prev = c.pos;
+  c.size = size / 2.0;
+  c.max_size = size;
+  c.hue = mutate_hue(o.hue, sp.hue_mut, r);
+  c.max_age = sp.max_age + sp.age_jitter * rand(r);
+  c.focus = NONE;
+  return c;
+}
+
+@compute @workgroup_size(${WG})
+fn main(@builtin(global_invocation_id) g: vec3u) {
+  let sp = params.species[0];
+  if (g.x >= sp.cap) { return; }
+  let i = sp.base + g.x;
+  var o = orgs[i];
+  if (o.alive == 0u) { return; }
+  var r = seed_for(i, 1u);
+  if (collect_owed(i)) { o.size = o.size / 2.0; }
+  o.age += 1.0;
+  if (o.age >= o.max_age) {
+    orgs[i] = o;
+    if (claim(i)) { die(0u, i, DIED_AGE); }
+    return;
+  }
+  if (o.size < o.max_size) { o.size += params.plant_growth * o.max_size; }
+  if (o.size >= params.plant_mate_size * o.max_size && atomicLoad(&counters[FREE]) > 0u) {
+    let j = search(SEARCH_MATE, 0u, i, o);
+    if (j != NONE && try_pair(i, j)) {
+      spawn(0u, plant_child(o, &r));
+      o.size = o.size / 2.0;
+      owe(j);
+    }
+  }
+  orgs[i] = o;
+}
+`;
+
+const CONSUMERS = LIFE + `
+override SPECIES: u32;
+
+fn agent_child(o: Org, r: ptr<function, u32>) -> Org {
+  let sp = params.species[SPECIES];
+  var c: Org;
+  c.pos = o.pos;
+  c.prev = o.pos;
+  c.size = mutate_size(o.size, sp.size_mut, r);
+  c.max_size = c.size;
+  c.hue = mutate_hue(o.hue, sp.hue_mut, r);
+  c.energy = sp.start_energy;
+  c.max_age = sp.max_age + sp.age_jitter * rand(r);
+  c.dir = rand(r) * 6.2831853;
+  c.speed = sp.speed * params.screen_factor + rand(r) - 0.5;
+  c.sex = select(FEMALE, MALE, rand(r) < 0.5);
+  c.focus = NONE;
+  return c;
+}
+
+@compute @workgroup_size(${WG})
+fn main(@builtin(global_invocation_id) g: vec3u) {
+  let sp = params.species[SPECIES];
+  if (g.x >= sp.cap) { return; }
+  let i = sp.base + g.x;
+  var o = orgs[i];
+  if (o.alive == 0u) { return; }
+  var r = seed_for(i, 2u + SPECIES);
+  if (collect_owed(i)) { o.energy -= sp.repro; }
+  o.age += 1.0;
+  if (o.age >= o.max_age || o.energy <= 0.0) {
+    orgs[i] = o;
+    if (claim(i)) { die(SPECIES, i, select(DIED_STARVED, DIED_AGE, o.age >= o.max_age)); }
+    return;
+  }
+
+  let deficit = sp.max_energy - o.energy;
+  let fed = deficit < sp.bite;
+  if (u32(o.age) % ${RETARGET}u == 0u) {
+    // A hunter that gave up a chase rests this interval.
+    let tired = sp.chase > 0.0 && f32(o.chase) >= sp.chase;
+    if (tired) { o.chase = 0u; }
+    o.focus = NONE;
+    // A unit vector to run along until the next retarget; zero is calm.
+    o.flee = vec2f(0.0);
+    let threatened = sp.fear > 0.0 && search(SEARCH_THREAT, SPECIES, i, o) != NONE;
+    if (threatened) {
+      // Pushes that cancel leave the animal on its own heading.
+      var a = o.dir;
+      if (length(threat_push) >= CANCELLED) { a = atan2(threat_push.y, threat_push.x); }
+      var veer = i ^ pcg(o.gen ^ pcg(params.seed ^ (u32(o.age) / ${RETARGET}u)));
+      a += (rand(&veer) * 2.0 - 1.0) * ${FLEE_JINK};
+      o.flee = vec2f(cos(a), sin(a));
+    }
+    // Fed, a male seeks food and a female a partner.
+    let seeks_food = !fed || o.sex == MALE;
+    if (!threatened && !tired) { o.focus = search(select(SEARCH_PARTNER, SEARCH_FOOD, seeks_food), SPECIES, i, o); }
+    if (o.focus != NONE) { o.focus_gen = orgs[o.focus].gen; }
+  }
+  var focus_pos = vec2f(0.0);
+  var focus_dir = 0.0;
+  if (o.focus != NONE) {
+    let t = orgs[o.focus];
+    if (t.alive == 1u && t.gen == o.focus_gen && !claimed(o.focus)) {
+      focus_pos = t.pos;
+      focus_dir = t.dir;
+    } else {
+      o.focus = NONE;
+    }
+  }
+  if (sp.chase > 0.0 && !fed && o.focus != NONE && species_of(o.focus) == sp.food) {
+    o.chase += 1u;
+    if (f32(o.chase) >= sp.chase) { o.focus = NONE; }
+  }
+  // A focus is food to chase or a partner to keep near.
+  let focus_species = select(NONE, species_of(o.focus), o.focus != NONE);
+  let hunting = focus_species == sp.food;
+  let partnered = focus_species == SPECIES;
+  let fleeing = any(o.flee != vec2f(0.0));
+  // A fleeing animal steers along its flee direction.
+  let d = select(wrap_delta(focus_pos - o.pos), o.flee, fleeing);
+  // A fed hunter roams while its food is within range.
+  let stalking = hunting && fed && length(d) <= sp.range;
+
+  // Only females seek partners; she and a fleeing animal run at top speed.
+  let rushing = fleeing || (partnered && length(d) > ${KEEP}.0);
+  var speed = o.speed;
+  if (!rushing && o.energy >= sp.max_energy * 0.25) { speed = o.speed * sp.max_energy * 0.25 / o.energy; }
+  // A consumer turns no tighter than its turning radius; 0 snaps.
+  let turn = select(0.0, speed / sp.turn_radius, sp.turn_radius > 0.0);
+  if ((fleeing || o.focus != NONE) && !stalking) {
+    var want = atan2(d.y, d.x);
+    if (partnered && length(d) <= ${KEEP}.0) { want = focus_dir; }
+    if (sp.turn_radius <= 0.0) {
+      o.dir = want;
+    } else {
+      let diff = atan2(sin(want - o.dir), cos(want - o.dir));
+      o.dir += clamp(diff, -turn, turn);
+    }
+  } else if (params.roam == ${ROAMS.wander}u) {
+    o.dir += (rand(&r) * 2.0 - 1.0) * ${WANDER};
+  } else if (fed) {
+    let k = (sp.bite - deficit) / sp.bite / 4.0;
+    o.dir += sp.turn_sign * k * k;
+  } else {
+    let k = o.energy / sp.max_energy / 4.0;
+    o.dir -= sp.turn_sign * k * k;
+  }
+  o.prev = o.pos;
+  o.pos = wrap(o.pos + speed * vec2f(cos(o.dir), sin(o.dir)));
+  o.energy -= sp.move_energy;
+
+  // A turn-limited hunter orbits food inside its turning radius: reach it.
+  var reach = 1.0;
+  if (turn > 0.0) { reach = max(reach, speed / (2.0 * sin(turn / 2.0))); }
+  var ate = false;
+  if (hunting && sp.max_energy - o.energy >= sp.bite && length(wrap_delta(focus_pos - o.pos)) <= reach) {
+    if (claim(o.focus)) {
+      o.energy += sp.bite;
+      o.chase = 0u;
+      die(sp.food, o.focus, DIED_EATEN);
+      ate = true;
+    }
+    o.focus = NONE;
+  }
+  if (ate && o.energy >= sp.repro && o.age >= o.max_age * sp.mate_age
+      && atomicLoad(&counters[FREE + SPECIES]) > 0u) {
+    let j = search(SEARCH_MATE, SPECIES, i, o);
+    if (j != NONE && try_pair(i, j)) {
+      spawn(SPECIES, agent_child(o, &r));
+      spawn(SPECIES, agent_child(o, &r));
+      o.energy -= sp.repro;
+      owe(j);
+    }
+  }
+  orgs[i] = o;
+}
+`;
+
+/** Counts as committed: the event lists hold at most `cap` entries, and a birth needs a free slot. */
+const TALLY = `
+@group(0) @binding(3) var<storage, read_write> counters: array<u32>;
+
+fn deaths_of(s: u32) -> u32 {
+  return min(counters[DEATHS + s], params.species[s].cap);
+}
+
+fn births_of(s: u32) -> u32 {
+  return min(counters[BIRTHS + s], params.species[s].cap);
+}
+
+fn avail_of(s: u32) -> u32 {
+  return counters[FREE + s] + deaths_of(s);
+}
+`;
+
+const PUSH_DEATHS = COMMON + TALLY + `
+@group(0) @binding(1) var<storage, read_write> orgs: array<Org>;
+@group(0) @binding(9) var<storage, read_write> free: array<u32>;
+@group(0) @binding(11) var<storage, read> deaths: array<Death>;
+
+@compute @workgroup_size(${WG})
+fn main(@builtin(global_invocation_id) g: vec3u) {
+  if (g.x >= params.total) { return; }
+  let s = species_of(g.x);
+  let sp = params.species[s];
+  let k = g.x - sp.base;
+  if (k >= deaths_of(s)) { return; }
+  let slot = deaths[g.x].slot;
+  orgs[slot].alive = 0u;
+  orgs[slot].gen += 1u;
+  free[sp.base + counters[FREE + s] + k] = slot;
+}
+`;
+
+const POP_BIRTHS = COMMON + TALLY + `
+@group(0) @binding(1) var<storage, read_write> orgs: array<Org>;
+@group(0) @binding(2) var<storage, read_write> locks: array<u32>;
+@group(0) @binding(9) var<storage, read> free: array<u32>;
+@group(0) @binding(10) var<storage, read> births: array<Org>;
+
+@compute @workgroup_size(${WG})
+fn main(@builtin(global_invocation_id) g: vec3u) {
+  if (g.x >= params.total) { return; }
+  let s = species_of(g.x);
+  let sp = params.species[s];
+  let k = g.x - sp.base;
+  let avail = avail_of(s);
+  if (k >= min(births_of(s), avail)) { return; }
+  let slot = free[sp.base + avail - 1u - k];
+  var c = births[g.x];
+  c.gen = orgs[slot].gen;
+  c.alive = 1u;
+  orgs[slot] = c;
+  locks[lock(slot, CLAIMED)] = 0u;
+  locks[lock(slot, MATED)] = 0u;
+  locks[lock(slot, OWED)] = 0u;
+}
+`;
+
+// Placed births are a list prefix, so committed counts bound every reader.
+const FINALIZE = COMMON + TALLY + `
+@compute @workgroup_size(1)
+fn main() {
+  for (var s = 0u; s < 3u; s++) {
+    let avail = avail_of(s);
+    let placed = min(births_of(s), avail);
+    counters[DEATHS + s] = deaths_of(s);
+    counters[BIRTHS + s] = placed;
+    counters[FREE + s] = avail - placed;
+  }
+}
+`;
+
+// ---------------------------------------------------------------- simulation
+
+const RADIUS_FLOOR = SETTINGS.find((s) => s.id === 'radius').min;
+
+export const PASSES = ['grid', 'plants', 'animals', 'predators', 'commit'];
+
+async function shaderErrors(modules) {
+	const errors = [];
+	for (const module of modules) {
+		const info = await module.getCompilationInfo();
+		for (const m of info.messages) {
+			if (m.type === 'error') errors.push(`line ${m.lineNum}:${m.linePos} ${m.message}`);
+		}
+	}
+	if (errors.length) throw new Error(`shader compile failed:\n${errors.join('\n')}`);
+}
+
+/** A bind group for `pipeline`, built from the bindings its WGSL `code` declares. */
+function bindGroup(device, pipeline, code, resources) {
+	const numbers = new Set([...code.matchAll(/@binding\((\d+)\)/g)].map((m) => Number(m[1])));
+	return device.createBindGroup({
+		layout: pipeline.getBindGroupLayout(0),
+		entries: [...numbers].map((binding) => ({ binding, resource: resources[binding] })),
+	});
+}
+
+function screenFactor(world) {
+	return Math.max(1, Math.sqrt((world[0] * world[1]) / (1920 * 1080)));
+}
+
+function gridFor(world, radius) {
+	return [Math.max(1, Math.floor(world[0] / radius)), Math.max(1, Math.floor(world[1] / radius))];
+}
+
+/** Consumer `p`'s food range, a margin beyond its prey's fear distance and inside the radius, which wins a conflict. */
+function foodRange(v, p, preyFear) {
+	return Math.max(0, Math.min(v.radius - RANGE_MARGIN, Math.max(preyFear + RANGE_MARGIN, v[`${p}Range`])));
+}
+
+/** The Species rows: plants, animals, predators, in slot order. */
+export function speciesRows(v) {
+	const caps = [v.plantCap, v.animalCap, v.predatorCap];
+	const base = [0, caps[0], caps[0] + caps[1]];
+	const consumer = (s, p, preyFear, own) => ({
+		base: base[s], cap: caps[s], range: foodRange(v, p, preyFear), turn_radius: v[`${p}TurnRadius`], ...own,
+		max_age: v[`${p}MaxAge`], move_energy: v[`${p}MoveEnergy`], start_energy: v[`${p}StartEnergy`],
+		bite: v[`${p}Bite`], max_energy: v[`${p}MaxEnergy`], repro: v[`${p}Repro`],
+		speed: v[`${p}Speed`], hue_mut: v[`${p}HueMutation`], mate_hue: v[`${p}HueTolerance`], diet_hue: v[`${p}DietHue`],
+		size_mut: v[`${p}SizeMutation`], mate_size: v[`${p}SizeMutation`], diet_size: v[`${p}DietSize`],
+	});
+	return [
+		{
+			...SPECIES.zero, base: 0, cap: caps[0], food: NONE, max_age: v.plantMaxAge, age_jitter: v.plantAgeJitter,
+			hue_mut: v.plantHueMutation, mate_hue: v.plantHueTolerance, size_mut: v.plantSizeMutation, mate_size: v.plantSizeTolerance,
+		},
+		consumer(1, 'animal', 0, { food: 0, turn_sign: 1, mate_age: 1 / 8, age_jitter: 250, fear: v.animalFear, chase: 0 }),
+		consumer(2, 'predator', v.animalFear, { food: 1, turn_sign: -1, mate_age: 1 / 6, age_jitter: 500, fear: 0, chase: v.predatorChase }),
+	];
+}
+
+/** The Params uniform for one frame. */
+export function paramsFor(v, world, frame, seed) {
+	const grid = gridFor(world, v.radius);
+	const species = speciesRows(v);
+	return {
+		world, frame, seed, grid,
+		cells: grid[0] * grid[1],
+		total: species[2].base + species[2].cap,
+		radius: v.radius, roam: ROAMS[v.roam], screen_factor: screenFactor(world),
+		min_size: v.minSize, max_size: v.maxSize, food_offset: v.foodHueOffset, budget: v.searchBudget, species,
+		plant_growth: v.plantGrowth / 100, plant_mate_size: v.plantMateSize, plant_spread: v.plantSpread, plant_scatter: v.plantScatter,
+	};
+}
+
+/** A random starting population: 20% of plant capacity, 10% of animal and 5% of predator capacity (at least two each), hues one food offset apart, consumers either sex. */
+export function seedPopulation(v, world, random = Math.random) {
+	const rows = speciesRows(v);
+	const sf = screenFactor(world);
+	const plantHue = Math.floor(random() * 360);
+	const clamp = (x) => Math.min(v.maxSize, Math.max(v.minSize, x));
+	const size = (s) => clamp(v.startSize + random() * rows[s].size_mut * 2 - rows[s].size_mut);
+	const hue = (s) => (((plantHue + s * v.foodHueOffset + (random() - 0.5) * rows[s].hue_mut) % 360) + 360) % 360;
+	const at = () => [random() * world[0], random() * world[1]];
+	const maxAge = (s) => rows[s].max_age + rows[s].age_jitter * random();
+	const plant = () => {
+		const pos = at();
+		const z = size(0);
+		return { pos, prev: pos, size: z / 2, max_size: z, hue: hue(0), max_age: maxAge(0) };
+	};
+	const agent = (s) => () => {
+		const pos = at();
+		const z = size(s);
+		return {
+			pos, prev: pos, size: z, max_size: z, hue: hue(s), energy: rows[s].start_energy, max_age: maxAge(s),
+			age: Math.floor(random() * RETARGET), sex: random() < 0.5 ? SEX.male : SEX.female,
+			dir: random() * Math.PI * 2, speed: rows[s].speed * sf + random() - 0.5,
+		};
+	};
+	const count = (s, share) => Math.min(rows[s].cap, Math.max(2, Math.floor(rows[s].cap * share)));
+	return [
+		Array.from({ length: count(0, 0.2) }, plant),
+		Array.from({ length: count(1, 0.1) }, agent(1)),
+		Array.from({ length: count(2, 0.05) }, agent(2)),
+	];
+}
+
+const BLANK_ORG = { ...ORG.zero, focus: NONE };
+
+/** `saved` when its organisms are packed in today's layout, otherwise null. */
+export function resumable(saved) {
+	if (!saved) return null;
+	if (saved.layout === ORG.wgsl) return saved;
+	console.warn('The saved simulation packs organisms in another layout; starting a new run.');
+	return null;
+}
+
+const KERNELS = {
+	rewrap: [REWRAP],
+	gridCount: [GRID_COUNT],
+	scanBlocks: [SCAN_BLOCKS],
+	scanSums: [SCAN_SUMS],
+	scanAdd: [SCAN_ADD],
+	gridScatter: [GRID_SCATTER],
+	plants: [PLANTS],
+	animals: [CONSUMERS, { SPECIES: 1 }],
+	predators: [CONSUMERS, { SPECIES: 2 }],
+	pushDeaths: [PUSH_DEATHS],
+	popBirths: [POP_BIRTHS],
+	finalize: [FINALIZE],
+};
+
+export class Sim {
+	constructor(device) {
+		this.device = device;
+		this.seed = (Math.random() * 2 ** 32) >>> 0;
+		this.modules = new Map();
+		this.pipelines = {};
+		for (const [name, [code, constants]] of Object.entries(KERNELS)) {
+			if (!this.modules.has(code)) this.modules.set(code, device.createShaderModule({ code }));
+			this.pipelines[name] = device.createComputePipeline({
+				layout: 'auto',
+				compute: { module: this.modules.get(code), entryPoint: 'main', constants },
+			});
+		}
+		this.uniform = device.createBuffer({ size: PARAMS.size, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+		this.counters = this.buffer(COUNTERS * 4);
+	}
+
+	/** Throws every shader compile error, with line numbers. */
+	async check() {
+		await shaderErrors(this.modules.values());
+	}
+
+	buffer(size) {
+		const usage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC;
+		return this.device.createBuffer({ size: Math.max(16, size), usage });
+	}
+
+	/** Start a run: size every buffer from the capacities and load `population` (one array per species). */
+	restart(values, world, population = seedPopulation(values, world)) {
+		const rows = speciesRows(values);
+		const total = rows[2].base + rows[2].cap;
+		this.values = values;
+		this.rows = rows;
+		this.total = total;
+		this.frame = 0;
+		for (const b of ['orgs', 'locks', 'free', 'births', 'deaths', 'rank', 'sorted']) this[b]?.destroy();
+		this.orgs = this.buffer(total * ORG.size);
+		this.locks = this.buffer(total * LOCK_WORDS * 4);
+		this.free = this.buffer(total * 4);
+		this.births = this.buffer(total * ORG.size);
+		this.deaths = this.buffer(total * DEATH.size);
+		this.rank = this.buffer(total * 4);
+		this.sorted = this.buffer(total * 4);
+
+		const orgs = new DataView(new ArrayBuffer(total * ORG.size));
+		const free = new Uint32Array(total);
+		const counters = new Uint32Array(COUNTERS);
+		rows.forEach(({ base, cap }, s) => {
+			const list = population[s];
+			if (list.length > cap) throw new Error(`species ${s}: ${list.length} organisms exceed capacity ${cap}`);
+			for (let k = 0; k < cap; k++) {
+				ORG.pack(k < list.length ? { ...BLANK_ORG, ...list[k], alive: 1 } : BLANK_ORG, orgs, (base + k) * ORG.size);
+			}
+			// The stack top is the last entry: lowest free slots go first.
+			for (let k = cap - 1, n = 0; k >= list.length; k--, n++) free[base + n] = base + k;
+			counters[FREE + s] = cap - list.length;
+		});
+		this.device.queue.writeBuffer(this.orgs, 0, orgs.buffer);
+		this.device.queue.writeBuffer(this.free, 0, free);
+		this.device.queue.writeBuffer(this.counters, 0, counters);
+		this.resize(world);
+	}
+
+	/** The run so far: its frame, its seed, and each species' live organisms packed back to back in `layout`. */
+	async snapshot() {
+		const { device, orgs, frame, seed, rows } = this;
+		const staging = device.createBuffer({ size: orgs.size, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+		const encoder = device.createCommandEncoder();
+		encoder.copyBufferToBuffer(orgs, 0, staging, 0, orgs.size);
+		device.queue.submit([encoder.finish()]);
+		await staging.mapAsync(GPUMapMode.READ);
+		const all = new Uint8Array(staging.getMappedRange());
+		const view = new DataView(all.buffer);
+		const species = rows.map(({ base, cap }) => {
+			const live = new Uint8Array(cap * ORG.size);
+			let n = 0;
+			for (let at = base * ORG.size; at < (base + cap) * ORG.size; at += ORG.size) {
+				if (view.getUint32(at + ORG.offsets.alive, true)) live.set(all.subarray(at, at + ORG.size), ORG.size * n++);
+			}
+			return live.slice(0, ORG.size * n).buffer;
+		});
+		staging.destroy();
+		return { frame, seed, species, layout: ORG.wgsl };
+	}
+
+	/** Continue the run `snapshot` holds; foci are forgotten, since slots move. */
+	resume(values, world, { frame, seed, species }) {
+		this.seed = seed;
+		this.restart(values, world, species.map((bytes) => {
+			const view = new DataView(bytes);
+			return Array.from({ length: bytes.byteLength / ORG.size }, (_, k) => ({ ...ORG.unpack(view, k * ORG.size), focus: NONE }));
+		}));
+		this.frame = frame;
+	}
+
+	/** New world size: rebuild the grid buffers, which hold no state between frames. */
+	resize(world) {
+		const next = world.map((d) => Math.max(1, d));
+		this.rewrap ||= Boolean(this.world) && (next[0] < this.world[0] || next[1] < this.world[1]);
+		this.world = next;
+		for (const b of ['cellCount', 'cellStart', 'blocks']) this[b]?.destroy();
+		// Sized for the radius floor, so any radius fits.
+		const n = 3 * Math.ceil(this.world[0] / RADIUS_FLOOR) * Math.ceil(this.world[1] / RADIUS_FLOOR);
+		this.cellCount = this.buffer(n * 4);
+		this.cellStart = this.buffer((n + 1) * 4);
+		this.blocks = this.buffer(Math.ceil(n / TILE) * 4);
+		const resources = Object.fromEntries(Object.entries({
+			0: this.uniform, 1: this.orgs, 2: this.locks, 3: this.counters, 4: this.cellCount,
+			5: this.cellStart, 6: this.rank, 7: this.sorted, 8: this.blocks, 9: this.free,
+			10: this.births, 11: this.deaths,
+		}).map(([n, buffer]) => [n, { buffer }]));
+		this.groups = Object.fromEntries(Object.entries(KERNELS).map(([name, [code]]) =>
+			[name, bindGroup(this.device, this.pipelines[name], code, resources)]));
+	}
+
+	/** Encode one frame's passes; `passes` selects a subset for tests. */
+	step(encoder, passes = PASSES) {
+		const p = paramsFor(this.values, this.world, this.frame, this.seed);
+		this.device.queue.writeBuffer(this.uniform, 0, PARAMS.bytes(p));
+		this.frame++;
+		this.params = p;
+
+		const n = p.cells * 3;
+		encoder.clearBuffer(this.counters, BIRTHS * 4, (COUNTERS - BIRTHS) * 4);
+		if (passes.includes('grid')) encoder.clearBuffer(this.cellCount, 0, n * 4);
+		const pass = encoder.beginComputePass();
+		const run = (name, groups) => {
+			pass.setPipeline(this.pipelines[name]);
+			pass.setBindGroup(0, this.groups[name]);
+			pass.dispatchWorkgroups(Math.max(1, groups));
+		};
+		const perWG = (k) => Math.ceil(k / WG);
+		if (this.rewrap) run('rewrap', perWG(p.total));
+		this.rewrap = false;
+		if (passes.includes('grid')) {
+			run('gridCount', perWG(p.total));
+			run('scanBlocks', Math.ceil(n / TILE));
+			run('scanSums', 1);
+			run('scanAdd', Math.ceil(n / TILE));
+			run('gridScatter', perWG(p.total));
+		}
+		if (passes.includes('plants')) run('plants', perWG(p.species[0].cap));
+		if (passes.includes('animals')) run('animals', perWG(p.species[1].cap));
+		if (passes.includes('predators')) run('predators', perWG(p.species[2].cap));
+		if (passes.includes('commit')) {
+			run('pushDeaths', perWG(p.total));
+			run('popBirths', perWG(p.total));
+			run('finalize', 1);
+		}
+		pass.end();
+	}
+}
+
+// ---------------------------------------------------------------- rendering
+
+const MARK_KILLS = 1;
+const MARK_STARVATION = 2;
+const MARK_BIRTHS = 4;
+
+const LOOK = `${RENDER.wgsl}
+@group(0) @binding(12) var<uniform> look: Render;
+`;
+
+const PAINT = COMMON + LOOK + `
+struct V {
+  @builtin(position) clip: vec4f,
+  @location(0) color: vec4f,
+  @location(1) @interpolate(flat) a: vec2f,
+  @location(2) @interpolate(flat) b: vec2f,
+  @location(3) @interpolate(flat) shape: vec2f,
+}
+
+// A triangle strip over the quad.
+const CORNERS = array(vec2f(-1, -1), vec2f(1, -1), vec2f(-1, 1), vec2f(1, 1));
+
+fn hsl(h: f32, s: f32, l: f32) -> vec3f {
+  let k = (vec3f(0.0, 8.0, 4.0) + h / 30.0) % 12.0;
+  let a = s * min(l, 1.0 - l);
+  return l - a * clamp(min(k - 3.0, 9.0 - k), vec3f(-1.0), vec3f(1.0));
+}
+
+fn hidden() -> V {
+  var out: V;
+  out.clip = vec4f(2.0, 2.0, 2.0, 1.0);
+  return out;
+}
+
+// Round-capped stroke a→b in device px, half-width w, padded one pixel.
+fn quad(a: vec2f, b: vec2f, w: f32, v: u32, color: vec4f, ring: f32) -> V {
+  let axis = b - a;
+  let len = length(axis);
+  let t = select(vec2f(1.0, 0.0), axis / len, len > 1e-4);
+  let n = vec2f(-t.y, t.x);
+  let c = CORNERS[v];
+  let r = w + 1.0;
+  let p = select(a - t * r, b + t * r, c.x > 0.0) + n * r * c.y;
+  let size = params.world * look.scale;
+  var out: V;
+  out.clip = vec4f(p.x / size.x * 2.0 - 1.0, 1.0 - p.y / size.y * 2.0, 0.0, 1.0);
+  out.color = color;
+  out.a = a;
+  out.b = b;
+  out.shape = vec2f(w, ring);
+  return out;
+}
+
+@fragment
+fn paint(in: V) -> @location(0) vec4f {
+  let ab = in.b - in.a;
+  let t = clamp(dot(in.clip.xy - in.a, ab) / max(dot(ab, ab), 1e-6), 0.0, 1.0);
+  let d = length(in.clip.xy - (in.a + ab * t));
+  var cover = 1.0 - smoothstep(in.shape.x - 0.5, in.shape.x + 0.5, d);
+  if (in.shape.y > 0.5) { cover = 1.0 - smoothstep(0.5, 1.5, abs(d - in.shape.x)); }
+  if (cover <= 0.0) { discard; }
+  return vec4f(in.color.rgb, in.color.a * cover);
+}
+`;
+
+/** A still plant's pixel fades, then is repainted, each frame; it settles at this share of its colour. */
+const PLANT_GLOW = { additive: 0.5, normal: 0.6 };
+
+/** The plant alpha that settles at its glow: share s at fade f needs s·f, or s·f / (1 − s + s·f) blending normally. */
+function plantAlpha({ blend, fade }) {
+	const f = Math.max(fade, 0.005);
+	const s = PLANT_GLOW[blend];
+	return blend === 'additive' ? s * f : (s * f) / (1 - s + s * f);
+}
+
+const STROKE = PAINT + `
+@group(0) @binding(1) var<storage, read> orgs: array<Org>;
+
+fn org_color(o: Org, s: u32) -> vec4f {
+  let sat = min(1.25 - o.age / o.max_age, 1.0);
+  if (s == 0u) {
+    return vec4f(hsl(o.hue, sat, 0.6 - 0.4 * o.age / o.max_age), look.plant_alpha);
+  }
+  let e = o.energy / params.species[s].max_energy;
+  if (look.colour == ${COLOURS.hunger}u) {
+    let factor = min(1.0 / o.size, 0.5);
+    return vec4f(hsl(o.hue, sat, 0.75 * e), max(factor * (1.0 - e), 0.1));
+  }
+  return vec4f(hsl(o.hue, sat, 0.2 + 0.4 * e), 0.75);
+}
+
+@vertex
+fn stroke(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> V {
+  let o = orgs[i];
+  if (o.alive == 0u) { return hidden(); }
+  let s = species_of(i);
+  let d = wrap_delta(o.pos - o.prev);
+  let b = o.pos * look.scale;
+  var a = b;
+  if (look.stroke == ${STROKES.segments}u && s != 0u) { a = b - d * look.scale; }
+  let w = o.size * (1.0 + look.speed_width * length(d)) * look.scale;
+  return quad(a, b, w, v, org_color(o, s), 0.0);
+}
+`;
+
+// Instances below params.total are deaths, the rest births; no plants.
+const MARK = PAINT + `
+@group(0) @binding(3) var<storage, read> counters: array<u32>;
+@group(0) @binding(10) var<storage, read> births: array<Org>;
+@group(0) @binding(11) var<storage, read> deaths: array<Death>;
+
+@vertex
+fn mark(@builtin(vertex_index) v: u32, @builtin(instance_index) k: u32) -> V {
+  if (k < params.total) {
+    let s = species_of(k);
+    if (k - params.species[s].base >= counters[DEATHS + s]) { return hidden(); }
+    let d = deaths[k];
+    let p = d.pos * look.scale;
+    if (d.kind == DIED_EATEN && (look.marks & ${MARK_KILLS}u) != 0u) {
+      return quad(p, p, 4.0 * d.size * look.scale, v, vec4f(hsl(d.hue, 1.0, 0.8), 0.8), 0.0);
+    }
+    if (d.kind == DIED_STARVED && (look.marks & ${MARK_STARVATION}u) != 0u) {
+      return quad(p, p, 3.0 * d.size * look.scale, v, vec4f(0.0, 0.0, 0.0, 0.7), 1.0);
+    }
+    return hidden();
+  }
+  let j = k - params.total;
+  let s = species_of(j);
+  if (j - params.species[s].base >= counters[BIRTHS + s]) { return hidden(); }
+  let c = births[j];
+  let p = c.pos * look.scale;
+  return quad(p, p, c.size * look.scale, v, vec4f(hsl(c.hue, 1.0, 0.7), 0.9), 0.0);
+}
+`;
+
+const FULL = LOOK + `
+@vertex
+fn full(@builtin(vertex_index) v: u32) -> @builtin(position) vec4f {
+  let p = array(vec2f(-1.0, -1.0), vec2f(3.0, -1.0), vec2f(-1.0, 3.0));
+  return vec4f(p[v], 0.0, 1.0);
+}
+`;
+
+const FADE = FULL + `
+@fragment
+fn fade() -> @location(0) vec4f {
+  return vec4f(0.0, 0.0, 0.0, look.fade);
+}
+`;
+
+const PRESENT = FULL + `
+@group(0) @binding(13) var trail: texture_2d<f32>;
+
+@fragment
+fn present(@builtin(position) p: vec4f) -> @location(0) vec4f {
+  let c = textureLoad(trail, vec2i(p.xy), 0).rgb;
+  return vec4f(1.0 - exp(-look.exposure * c), 1.0);
+}
+`;
+
+const TRAIL = 'rgba16float';
+const BLENDS = {
+	normal: {
+		color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha' },
+		alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' },
+	},
+	additive: {
+		color: { srcFactor: 'src-alpha', dstFactor: 'one' },
+		alpha: { srcFactor: 'one', dstFactor: 'one' },
+	},
+	fade: {
+		color: { srcFactor: 'zero', dstFactor: 'one-minus-src-alpha' },
+		alpha: { srcFactor: 'zero', dstFactor: 'one-minus-src-alpha' },
+	},
+};
+
+/** Each render pipeline: code, vertex and fragment entry points, target format, blend, topology. */
+const PIPELINES = (format) => ({
+	normal: [STROKE, 'stroke', 'paint', TRAIL, BLENDS.normal, 'triangle-strip'],
+	additive: [STROKE, 'stroke', 'paint', TRAIL, BLENDS.additive, 'triangle-strip'],
+	mark: [MARK, 'mark', 'paint', TRAIL, BLENDS.normal, 'triangle-strip'],
+	fade: [FADE, 'full', 'fade', TRAIL, BLENDS.fade, 'triangle-list'],
+	present: [PRESENT, 'full', 'present', format, undefined, 'triangle-list'],
+});
+
+/** The world for a viewport: its shape, scaled to the area of a 3840 × 2160 screen. */
+export function worldSize(cssWidth, cssHeight) {
+	const [w, h] = [Math.max(1, cssWidth), Math.max(1, cssHeight)];
+	const k = Math.sqrt((3840 * 2160) / (w * h));
+	return [w * k, h * k];
+}
+
+/** Canvas size in device pixels for a viewport of at least 1 px, within the texture limit and never zero. */
+export function canvasSize(cssWidth, cssHeight, dpr, resolution, maxDim) {
+	const f = Math.min(dpr * resolution, maxDim / Math.max(cssWidth, cssHeight));
+	return [Math.max(1, Math.round(cssWidth * f)), Math.max(1, Math.round(cssHeight * f))];
+}
+
+/** The look uniform from the settings; `scale` is device pixels per world pixel. */
+function lookFor(v, scale) {
+	return {
+		scale, fade: v.fade, speed_width: v.speedWidth, exposure: v.exposure,
+		stroke: STROKES[v.stroke],
+		colour: COLOURS[v.colour],
+		marks: (v.markKills ? MARK_KILLS : 0) | (v.markStarvation ? MARK_STARVATION : 0) | (v.markBirths ? MARK_BIRTHS : 0),
+		plant_alpha: plantAlpha(v),
+	};
+}
+
+export class Renderer {
+	constructor(device, format) {
+		this.device = device;
+		this.modules = new Map();
+		this.pipelines = {};
+		this.codes = {};
+		this.groups = {};
+		for (const [name, [code, vertex, fragment, target, blend, topology]] of Object.entries(PIPELINES(format))) {
+			if (!this.modules.has(code)) this.modules.set(code, device.createShaderModule({ code }));
+			const module = this.modules.get(code);
+			this.pipelines[name] = device.createRenderPipeline({
+				layout: 'auto',
+				vertex: { module, entryPoint: vertex },
+				fragment: { module, entryPoint: fragment, targets: [{ format: target, blend }] },
+				primitive: { topology },
+			});
+			this.codes[name] = code;
+		}
+		this.look = device.createBuffer({ size: RENDER.size, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+	}
+
+	async check() {
+		await shaderErrors(this.modules.values());
+	}
+
+	bind(names, resources) {
+		for (const name of names) this.groups[name] = bindGroup(this.device, this.pipelines[name], this.codes[name], resources);
+	}
+
+	/** A new trail texture of `size` device pixels; the trails start black. */
+	resize(size) {
+		this.trail?.destroy();
+		this.size = size;
+		this.trail = this.device.createTexture({
+			size, format: TRAIL,
+			usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_SRC,
+		});
+		this.trailView = this.trail.createView();
+		this.bind(['fade', 'present'], { 12: { buffer: this.look }, 13: this.trailView });
+		this.clear = true;
+	}
+
+	/** Bind the simulation's buffers and clear the trails; call after every Sim.restart. */
+	attach(sim) {
+		this.sim = sim;
+		const buffers = { 0: sim.uniform, 1: sim.orgs, 3: sim.counters, 10: sim.births, 11: sim.deaths, 12: this.look };
+		this.bind(['normal', 'additive', 'mark'], Object.fromEntries(Object.entries(buffers).map(([n, buffer]) => [n, { buffer }])));
+		this.clear = true;
+	}
+
+	setLook(values, scale) {
+		const look = lookFor(values, scale);
+		this.device.queue.writeBuffer(this.look, 0, RENDER.bytes(look));
+		this.blend = values.blend;
+		this.fadeAmount = values.fade;
+		this.showPlants = values.showPlants;
+		this.marks = look.marks;
+	}
+
+	/** Darken the trails by the fade amount, inside an open pass on the trail texture. */
+	fade(pass) {
+		pass.setPipeline(this.pipelines.fade);
+		pass.setBindGroup(0, this.groups.fade);
+		pass.draw(3);
+	}
+
+	paint(encoder) {
+		const clear = this.clear || this.fadeAmount >= 1;
+		const pass = encoder.beginRenderPass({
+			colorAttachments: [{ view: this.trailView, loadOp: clear ? 'clear' : 'load', clearValue: [0, 0, 0, 0], storeOp: 'store' }],
+		});
+		this.clear = false;
+		if (!clear && this.fadeAmount > 0) this.fade(pass);
+		const { total, rows } = this.sim;
+		const animals = rows[1].base;
+		const first = this.showPlants ? 0 : animals;
+		pass.setPipeline(this.pipelines[this.blend]);
+		pass.setBindGroup(0, this.groups[this.blend]);
+		pass.draw(4, total - first, 0, first);
+		if (this.marks) {
+			pass.setPipeline(this.pipelines.mark);
+			pass.setBindGroup(0, this.groups.mark);
+			if (this.marks & (MARK_KILLS | MARK_STARVATION)) pass.draw(4, total - animals, 0, animals);
+			if (this.marks & MARK_BIRTHS) pass.draw(4, total - animals, 0, total + animals);
+		}
+		pass.end();
+	}
+
+	present(encoder, target) {
+		const pass = encoder.beginRenderPass({
+			colorAttachments: [{ view: target, loadOp: 'clear', clearValue: [0, 0, 0, 1], storeOp: 'store' }],
+		});
+		pass.setPipeline(this.pipelines.present);
+		pass.setBindGroup(0, this.groups.present);
+		pass.draw(3);
+		pass.end();
+	}
+
+	draw(encoder, target) {
+		this.paint(encoder);
+		this.present(encoder, target);
+	}
+}
+
+// ---------------------------------------------------------------- app
+
+/** Frames drawn per second, recounted each second from frame timestamps in milliseconds. */
+export class FrameRate {
+	start = null;
+	frames = 0;
+	fps = 0;
+
+	tick(time) {
+		if (this.start === null) this.start = time;
+		else this.frames++;
+		if (time - this.start >= 1000) {
+			this.fps = Math.round(this.frames * 1000 / (time - this.start));
+			this.start = time;
+			this.frames = 0;
+		}
+		return this.fps;
+	}
+}
+
+/** Frames between the census samples a breeding run is scored from. */
+const SAMPLE_FRAMES = 500;
+
+/** The share of a capacity at which a population counts as pinned. */
+const PINNED = 0.97;
+
+/** Population counts read back from the GPU, never more than one read in flight. */
+export class Census {
+	constructor(device) {
+		this.staging = device.createBuffer({ size: COUNTERS * 4, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+		this.pending = false;
+		this.run = 0;
+	}
+
+	/** A new run: any read still in flight belongs to the old one. */
+	restarted() {
+		this.run++;
+	}
+
+	/** Encode a copy of the counters, unless a read is pending; returns the run it belongs to. */
+	capture(encoder, sim) {
+		if (this.pending) return null;
+		this.pending = true;
+		encoder.copyBufferToBuffer(sim.counters, 0, this.staging, 0, COUNTERS * 4);
+		return { run: this.run, caps: sim.rows.map((s) => s.cap) };
+	}
+
+	/** Alive counts per species after the submitted copy lands, or null when a restart overtook it. */
+	async collect(ticket) {
+		await this.staging.mapAsync(GPUMapMode.READ);
+		const counters = new Uint32Array(this.staging.getMappedRange().slice(0));
+		this.staging.unmap();
+		this.pending = false;
+		if (ticket.run !== this.run) return null;
+		return ticket.caps.map((cap, s) => cap - counters[FREE + s]);
+	}
+}
+
+const warn = (what) => (error) => console.warn(`${what} failed:`, error);
+
+class App {
+	/** `snapshot` is the saved run to resume, if any; `db` the promised database it came from. */
+	constructor(device, context, sim, renderer, dom, db, snapshot) {
+		Object.assign(this, { device, context, sim, renderer, dom, db });
+		this.values = snapshot ? { ...defaults(), ...upgrade(snapshot.values) } : defaults();
+		this.census = new Census(device);
+		this.rate = new FrameRate();
+		this.presets = readStore(dom.storage, PRESETS_KEY) ?? {};
+		const saved = loadBreeding(readStore(dom.storage, BREEDING_KEY));
+		this.breeder = new Breeder(saved?.breeder);
+		if (saved) Object.assign(this.values, { breed: saved.breed, unlocked: saved.unlocked });
+		// A resumed run is still live: it is scored when it ends.
+		if (!snapshot && saved?.live) this.breeder.record({ ...this.values, ...saved.live.genome }, saved.live.run);
+		if (!snapshot && this.values.breed) this.values = this.breeder.next(this.values);
+		this.buildPanel();
+		this.resize();
+		this.restart(snapshot);
+		addEventListener('resize', () => this.resize());
+		dom.canvas.addEventListener('click', () => dom.panel.classList.toggle('open'));
+		requestAnimationFrame((time) => this.frame(time));
+	}
+
+	buildPanel() {
+		const { form } = this.dom;
+		this.inputs = new Map();
+		this.locks = new Map();
+		const groups = new Map();
+		for (const s of SETTINGS) {
+			if (!groups.has(s.group)) {
+				const fieldset = document.createElement('fieldset');
+				fieldset.append(Object.assign(document.createElement('legend'), { textContent: s.group }));
+				groups.set(s.group, fieldset);
+				form.append(fieldset);
+			}
+			const label = document.createElement('label');
+			label.append(s.label);
+			let input;
+			if (s.options) {
+				input = document.createElement('select');
+				for (const o of s.options) input.append(new Option(o, o));
+			} else {
+				input = document.createElement('input');
+				input.type = typeof s.def === 'boolean' ? 'checkbox' : 'number';
+				for (const k of ['min', 'max', 'step']) if (s[k] !== undefined) input[k] = s[k];
+				if (input.type === 'number' && s.step === undefined) input.step = 'any';
+			}
+			input.id = s.id;
+			label.htmlFor = s.id;
+			const controls = document.createElement('span');
+			controls.append(input);
+			if (GENES.includes(s)) controls.append(this.lockButton(s.id));
+			label.append(controls);
+			groups.get(s.group).append(label);
+			this.inputs.set(s.id, input);
+			const commit = (event) => {
+				if (s.apply === 'restart' && event.type === 'input') return;
+				const raw = input.type === 'checkbox' ? input.checked : input.value;
+				this.apply({ ...this.values, [s.id]: normalize(s, raw, this.values[s.id]) });
+			};
+			input.addEventListener('input', commit);
+			input.addEventListener('change', commit);
+		}
+		this.dom.reset.addEventListener('click', () => {
+			this.breeder = new Breeder();
+			this.apply(defaults());
+			writeStore(this.dom.storage, BREEDING_KEY, null);
+		});
+		this.dom.resetBreeding.addEventListener('click', () => {
+			if (!confirm('Forget every bred genome and run?')) return;
+			this.breeder = new Breeder();
+			this.save(null);
+		});
+		this.dom.restart.addEventListener('click', () => {
+			if (this.values.breed) this.apply(this.breeder.spawn(this.values));
+			this.restart();
+		});
+		this.buildPresets();
+		this.showValues();
+	}
+
+	/** A toggle that keeps breeding off setting `id` while pressed. */
+	lockButton(id) {
+		const lock = Object.assign(document.createElement('button'), { type: 'button', id: `${id}Lock`, className: 'lock' });
+		// Unlocked, the shackle swings right about its right leg.
+		lock.innerHTML = `<svg viewBox="0 0 18 18" aria-hidden="true">
+			<path class="shackle" d="M5 9V6a3 3 0 0 1 6 0v3" fill="none" stroke="currentColor" stroke-width="2"/>
+			<rect x="2" y="9" width="12" height="8" rx="1.5" fill="currentColor"/></svg>`;
+		lock.addEventListener('click', () => {
+			const has = (g) => this.values.unlocked.includes(g);
+			this.apply({ ...this.values, unlocked: GENES.map((g) => g.id).filter((g) => (g === id) !== has(g)) });
+		});
+		this.locks.set(id, lock);
+		return lock;
+	}
+
+	buildPresets() {
+		const { preset, presetName, presetSave, presetDelete, storage } = this.dom;
+		const list = () => preset.replaceChildren(new Option('Choose a preset', ''),
+			...[...Object.keys(PRESETS), ...Object.keys(this.presets)].map((name) => new Option(name, name)));
+		const store = (next, refusal) => {
+			presetName.setCustomValidity(next ? '' : refusal);
+			if (!next) return presetName.reportValidity();
+			this.presets = next;
+			writeStore(storage, PRESETS_KEY, next);
+			list();
+		};
+		list();
+		preset.addEventListener('change', () => {
+			if (!preset.value) return;
+			presetName.value = preset.value;
+			this.apply(presetValues(preset.value, this.presets, this.values));
+			preset.value = '';
+		});
+		presetName.addEventListener('input', () => presetName.setCustomValidity(''));
+		presetSave.addEventListener('click', () =>
+			store(savePreset(this.presets, presetName.value.trim(), this.values), 'Name the preset; the built-in names are taken.'));
+		presetDelete.addEventListener('click', () =>
+			store(deletePreset(this.presets, presetName.value.trim()), 'Only presets you saved can be deleted.'));
+	}
+
+	showValues() {
+		for (const [id, input] of this.inputs) {
+			if (input.type === 'checkbox') input.checked = this.values[id];
+			else if (document.activeElement !== input) input.value = this.values[id];
+		}
+		for (const [id, lock] of this.locks) {
+			const locked = !this.values.unlocked.includes(id);
+			Object.assign(lock, { ariaPressed: String(locked),
+				title: locked ? 'Locked: breeding leaves this alone' : 'Unlocked: breeding changes this' });
+		}
+	}
+
+	apply(next) {
+		const effects = changeEffect(this.values, next);
+		const toggled = next.breed !== this.values.breed || next.unlocked !== this.values.unlocked;
+		this.values = next;
+		if (toggled) this.save(null);
+		this.sim.values = next;
+		this.showValues();
+		if (effects.has('resize')) this.resize();
+		if (effects.has('restart')) this.restart();
+		this.renderer.setLook(next, this.scale);
+	}
+
+	/** Start a new run, or resume `snapshot`; a saved snapshot outlives only the run it holds. */
+	restart(snapshot = null) {
+		if (snapshot) this.sim.resume(this.values, this.world, snapshot);
+		else this.sim.restart(this.values, this.world);
+		this.renderer.attach(this.sim);
+		this.census.restarted();
+		this.tally = snapshot ? snapshot.tally : { at: 0, samples: 0, pinned: 0 };
+		if (this.values.breed) this.save(null);
+		if (!snapshot) snapshots(this.db, 'readwrite', (store) => store.delete(SNAPSHOT_KEY)).catch(warn('Forgetting the saved simulation'));
+		clearInterval(this.persisting);
+		this.persisting = setInterval(() => this.persist().catch(warn('Saving the simulation')), PERSIST_EVERY);
+	}
+
+	/** Save the run with its settings and tally, unless a restart overtakes the read. */
+	async persist() {
+		const { census: { run }, values, tally } = this;
+		const snapshot = await this.sim.snapshot();
+		if (run !== this.census.run) return;
+		await snapshots(this.db, 'readwrite', (store) => store.put({ ...snapshot, values, tally: { ...tally } }, SNAPSHOT_KEY));
+	}
+
+	resize() {
+		this.world = worldSize(innerWidth, innerHeight);
+		const { canvas } = this.dom;
+		const limit = this.device.limits.maxTextureDimension2D;
+		const viewport = [Math.max(1, innerWidth), Math.max(1, innerHeight)];
+		[canvas.width, canvas.height] = canvasSize(...viewport, devicePixelRatio, this.values.resolution, limit);
+		this.scale = canvas.width / this.world[0];
+		this.renderer.resize([canvas.width, canvas.height]);
+		this.renderer.setLook(this.values, this.scale);
+		if (this.sim.orgs) this.sim.resize(this.world);
+	}
+
+	frame(time) {
+		this.rate.tick(time);
+		const encoder = this.device.createCommandEncoder();
+		this.sim.step(encoder);
+		this.renderer.draw(encoder, this.context.getCurrentTexture().createView());
+		const ticket = this.census.capture(encoder, this.sim);
+		this.device.queue.submit([encoder.finish()]);
+		if (ticket) this.census.collect(ticket).then((counts) => this.counted(counts));
+		requestAnimationFrame((next) => this.frame(next));
+	}
+
+	counted(counts) {
+		if (!counts) return;
+		if (counts[1] === 0 || counts[2] === 0) {
+			this.ended();
+			return;
+		}
+		if (this.values.breed && this.sim.frame >= this.tally.at + SAMPLE_FRAMES) this.sample(counts);
+		const [plants, animals, predators] = counts;
+		const breeding = this.values.breed
+			? `\nRun: ${this.breeder.runs + 1}\nBest: ${Math.max(this.breeder.best, this.sim.frame)} frames` : '';
+		this.dom.readout.textContent = `Cycles: ${this.sim.frame}\nPlants: ${plants}\nAnimals: ${animals}\nPredators: ${predators}\nFPS: ${this.rate.fps}${breeding}`;
+	}
+
+	/** Count a sample, and whether a consumer sat at its capacity, then save the live run. */
+	sample(counts) {
+		const t = this.tally;
+		t.at = this.sim.frame;
+		t.samples++;
+		if (CONSUMER_SPECIES.some(({ prefix }, k) => counts[k + 1] >= PINNED * this.values[`${prefix}Cap`])) t.pinned++;
+		this.save({ genome: genome(this.values), run: this.run() });
+	}
+
+	run() {
+		return { frames: this.sim.frame, pinned: this.tally.samples ? this.tally.pinned / this.tally.samples : 0 };
+	}
+
+	/** A consumer died out: score the run and breed the next one when breeding, then restart. */
+	ended() {
+		if (this.values.breed) {
+			this.breeder.record(this.values, this.run());
+			this.apply(this.breeder.next(this.values));
+		}
+		this.restart();
+	}
+
+	save(live) {
+		const { breed, unlocked } = this.values;
+		writeStore(this.dom.storage, BREEDING_KEY, { breed, unlocked, breeder: this.breeder.state, live });
+	}
+}
+
+const UNSUPPORTED = 'WebGPU is unavailable in this browser. Firefox enables it on Windows (141+) and Apple Silicon Macs (147+); on Linux, only Firefox Nightly does so far. Chrome and Edge 113+ on Windows and macOS, and Safari 26+, also support it.';
+
+async function start(dom) {
+	const fail = (message, reload = false) => {
+		dom.overlay.querySelector('pre').textContent = message;
+		dom.overlay.querySelector('button').hidden = !reload;
+		dom.overlay.hidden = false;
+	};
+	try {
+		if (!navigator.gpu) throw new Error(UNSUPPORTED);
+		const adapter = await navigator.gpu.requestAdapter();
+		if (!adapter) throw new Error(`${UNSUPPORTED} (no GPU adapter)`);
+		const device = await adapter.requestDevice();
+		device.addEventListener('uncapturederror', (e) => fail(`WebGPU error: ${e.error.message}`));
+		device.lost.then((info) => fail(`The GPU device was lost: ${info.message || info.reason}`, true));
+		const format = navigator.gpu.getPreferredCanvasFormat();
+		const context = dom.canvas.getContext('webgpu');
+		context.configure({ device, format, alphaMode: 'opaque' });
+		const sim = new Sim(device);
+		const renderer = new Renderer(device, format);
+		await sim.check();
+		await renderer.check();
+		const db = openSnapshots(dom.database);
+		const snapshot = resumable(await snapshots(db, 'readonly', (store) => store.get(SNAPSHOT_KEY)).catch(warn('Loading the saved simulation')));
+		return new App(device, context, sim, renderer, dom, db, snapshot);
+	} catch (e) {
+		fail(e.message);
+	}
+}
+
+if (globalThis.document) {
+	const $ = (id) => document.getElementById(id);
+	start({
+		canvas: $('ecosystem'), panel: $('panel'), form: $('settings'), readout: $('readout'),
+		reset: $('reset'), restart: $('restart'), resetBreeding: $('resetBreeding'), overlay: $('overlay'), storage: () => localStorage, database: () => indexedDB,
+		preset: $('preset'), presetName: $('presetName'), presetSave: $('presetSave'), presetDelete: $('presetDelete'),
+	});
+}
+</script>
+</body>
+</html>

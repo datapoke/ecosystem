@@ -1,0 +1,158 @@
+// Loads the page in headless Chrome and drives the panel; prints a screenshot path.
+// Run: deno run -A tests/smoke.js
+
+const CHROME = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+const PAGE = new URL('../ecosystem.html', import.meta.url).href;
+const profile = await Deno.makeTempDir();
+const chrome = new Deno.Command(CHROME, {
+	args: ['--headless=new', '--enable-unsafe-webgpu', '--remote-debugging-port=9333', `--user-data-dir=${profile}`, '--window-size=1280,720', 'about:blank'],
+	stdout: 'null',
+	stderr: 'null',
+}).spawn();
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+try {
+	let targets = [];
+	for (let k = 0; k < 50 && !targets.length; k++) {
+		await sleep(200);
+		targets = await fetch('http://127.0.0.1:9333/json').then((r) => r.json()).catch(() => []);
+	}
+	const ws = new WebSocket(targets.find((t) => t.type === 'page').webSocketDebuggerUrl);
+	await new Promise((r) => ws.onopen = r);
+	let id = 0;
+	const waiting = new Map();
+	const errors = [];
+	ws.onmessage = (m) => {
+		const msg = JSON.parse(m.data);
+		waiting.get(msg.id)?.(msg);
+		if (msg.method === 'Runtime.exceptionThrown') errors.push(msg.params.exceptionDetails.exception?.description);
+	};
+	const send = (method, params = {}) => new Promise((r) => {
+		waiting.set(++id, r);
+		ws.send(JSON.stringify({ id, method, params }));
+	});
+	const page = async (expression) => (await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true })).result.result.value;
+	const set = (key, value) => page(`(() => { const i = document.getElementById('${key}'); i.value = '${value}'; i.dispatchEvent(new Event('change')); })()`);
+	const readout = () => page(`document.getElementById('readout').textContent`);
+	const tick = (key) => page(`(() => { const i = document.getElementById('${key}'); i.checked = !i.checked; i.dispatchEvent(new Event('change')); })()`);
+	const stored = (key = 'ecosystem.breeding') => page(`localStorage.getItem('${key}')`);
+	const check = (ok, message) => {
+		if (!ok) throw new Error(message);
+		console.log(`ok  ${message}`);
+	};
+
+	await send('Runtime.enable');
+	await send('Page.navigate', { url: PAGE });
+	await sleep(4000);
+	// A breeding state saved before locks existed, with a run too short to pass for one this test records.
+	await page(`localStorage.setItem('ecosystem.breeding', JSON.stringify({ breed: false, live: null,
+		breeder: { pool: [{ genome: { animalBite: 91 }, runs: [{ frames: 400, pinned: 0 }], score: 400 }], runs: 1, best: 400 } }))`);
+	await send('Page.reload');
+	await sleep(4000);
+	check(await page(`document.getElementById('overlay').hidden`), 'no error overlay, even with a breeding state saved before locks');
+	check(/Cycles: [1-9]/.test(await readout()), `frames run: ${JSON.stringify(await readout())}`);
+	check(/FPS: [1-9]/.test(await readout()), `the readout shows frames per second: ${JSON.stringify(await readout())}`);
+	const snapshotFrame = () => page(`new Promise((done) => {
+		const r = indexedDB.open('ecosystem');
+		r.onsuccess = () => {
+			if (!r.result.objectStoreNames.contains('snapshots')) return done(null);
+			const g = r.result.transaction('snapshots').objectStore('snapshots').get('current');
+			g.onsuccess = () => done(g.result?.frame ?? null);
+		};
+	})`);
+	let frameSaved = null;
+	for (let k = 0; k < 140 && !frameSaved; k++) await sleep(1000), frameSaved = await snapshotFrame();
+	check(frameSaved > 0, `the simulation is saved a minute into a run: frame ${frameSaved}`);
+	await send('Page.reload');
+	await sleep(3000);
+	const resumed = Number((await readout()).match(/Cycles: (\d+)/)?.[1]);
+	check(resumed >= frameSaved, `a reload resumes the saved simulation: saved at frame ${frameSaved}, now at ${resumed}`);
+	await page(`document.getElementById('ecosystem').click()`);
+	check(await page(`document.getElementById('panel').classList.contains('open')`), 'a click opens the panel');
+	await set('predatorCap', 7);
+	await sleep(1500);
+	check(/Predators: [1-7]\b/.test(await readout()), `a capacity change restarts the run: ${JSON.stringify(await readout())}`);
+	const count = async (label) => Number((await readout()).match(new RegExp(`${label}: (\\d+)`))?.[1]);
+	const cycles = await count('Cycles');
+	await set('foodHueOffset', 120);
+	await sleep(300);
+	check(await page(`document.getElementById('foodHueOffset').value`) === '120' && await count('Cycles') < cycles,
+		'choosing food hue offset 120 restarts the run');
+	await sleep(4000);
+	check(await count('Animals') > 0, `animals still eat at food hue offset 120: ${JSON.stringify(await readout())}`);
+	await set('roam', 'wander');
+	check(await page(`document.getElementById('roam').value`) === 'wander', 'roaming switches to wander');
+	await page(`document.getElementById('reset').click()`);
+	check(await page(`document.getElementById('predatorCap').value`) === '50000', 'reset restores the default capacity');
+	check(await page(`document.getElementById('foodHueOffset').value`) === '180' && await page(`document.getElementById('roam').value`) === 'spiral',
+		'reset restores food hue offset 180 and spiral roaming');
+	const numbers = () => page(`Object.fromEntries([...document.querySelectorAll('#settings input[type=number]')].map((i) => [i.id, Number(i.value)]))`);
+	const locked = (id) => page(`document.getElementById('${id}Lock').ariaPressed === 'true'`);
+	check(await locked('radius') && await locked('plantMaxAge') && !(await locked('animalBite')) && !(await locked('plantSpread'))
+		&& !(await page(`!!document.getElementById('breedLock')`)),
+		'bred and new plant settings start unlocked, the rest locked, and the breed flag has no lock');
+	await page(`document.getElementById('animalMaxAgeLock').click()`);
+	check(await locked('animalMaxAge'), 'a lock toggles');
+	const before = await numbers();
+	await tick('breed');
+	await set('animalCap', 2);
+	let v = await numbers();
+	const bred = () => Object.keys(before).some((id) => id !== 'animalCap' && v[id] !== before[id]);
+	for (let k = 0; k < 90 && !bred(); k++) await sleep(500), v = await numbers();
+	check(bred() && /Run: \d+/.test(await readout()), `breeding applies a bred genome when a run ends: ${JSON.stringify(await readout())}`);
+	check(v.animalMaxAge === before.animalMaxAge && v.radius === before.radius, `breeding leaves locked settings alone: ${JSON.stringify(v)}`);
+	check(['animal', 'predator'].every((p) => v[`${p}StartEnergy`] + v[`${p}Bite`] < v[`${p}Repro`] && v[`${p}Repro`] < v[`${p}MaxEnergy`]),
+		`a bred run keeps start + bite < repro < max energy: ${JSON.stringify(v)}`);
+	for (const [id, cap] of [['plantCap', 10000], ['animalCap', 5500], ['predatorCap', 2200]]) await set(id, cap);
+	for (let k = 0; k < 120 && JSON.parse(await stored())?.live == null; k++) await sleep(500);
+	await send('Page.reload');
+	await sleep(3000);
+	const saved = JSON.parse(await stored());
+	check(saved.live === null && saved.breeder.pool.some((e) => e.runs.some((r) => r.frames >= 500)),
+		'a reload records the live run');
+	check(await page(`document.getElementById('breed').checked`) && /Run: \d+/.test(await readout()), 'breeding survives a reload');
+	check(await locked('animalMaxAge'), 'locks survive a reload');
+	await page(`window.confirm = () => true; document.getElementById('resetBreeding').click()`);
+	const wiped = JSON.parse(await stored());
+	check(wiped.breeder.pool.length === 0 && wiped.breeder.runs === 0 && wiped.breeder.best === 0 && wiped.breed
+		&& !wiped.unlocked.includes('animalMaxAge') && await page(`document.getElementById('breed').checked`),
+		`reset breeding empties the record and keeps the breed flag and locks: ${JSON.stringify(wiped).slice(0, 200)}`);
+	await page(`document.getElementById('reset').click()`);
+	check(await stored() === null && !(await page(`document.getElementById('breed').checked`)), 'reset clears breeding');
+	check(!(await locked('animalMaxAge')), 'reset restores the default locks');
+	await tick('breed');
+	const kept = await numbers();
+	await page(`document.getElementById('restart').click()`);
+	const spawned = await numbers();
+	check(Object.keys(kept).some((id) => spawned[id] !== kept[id]), 'restart while breeding starts a new genome');
+	await tick('breed');
+	const value = (id) => page(`document.getElementById('${id}').value`);
+	const options = () => page(`[...document.getElementById('preset').options].map((o) => o.value)`);
+	const click = (id) => page(`document.getElementById('${id}').click()`);
+	await set('radius', 61);
+	await set('preset', 'Default');
+	check(await value('radius') === '128' && await value('presetName') === 'Default' && await value('preset') === '',
+		'choosing a built-in preset applies it and names it');
+	await set('radius', 77);
+	await set('animalMaxAge', 157);
+	await page(`document.getElementById('presetName').value = 'Smoke test'`);
+	await click('presetSave');
+	await send('Page.reload');
+	await sleep(3000);
+	check((await options()).includes('Smoke test'), 'a saved preset survives a reload');
+	await set('preset', 'Smoke test');
+	check(await value('radius') === '77' && await value('animalMaxAge') === '157', 'a saved preset applies every setting it saved');
+	await click('presetDelete');
+	check(!(await options()).includes('Smoke test') && !(await stored('ecosystem.presets')).includes('Smoke test'), 'a saved preset deletes');
+	await page(`document.getElementById('presetName').value = 'Default'`);
+	await click('presetDelete');
+	check((await options()).includes('Default'), 'a built-in preset cannot be deleted');
+	check(errors.length === 0, `no exceptions ${errors.join('\n')}`);
+	const shot = await send('Page.captureScreenshot', { format: 'png' });
+	const out = await Deno.makeTempFile({ suffix: '.png' });
+	await Deno.writeFile(out, Uint8Array.from(atob(shot.result.data), (c) => c.charCodeAt(0)));
+	console.log(`screenshot ${out}`);
+	ws.close();
+} finally {
+	chrome.kill();
+}
