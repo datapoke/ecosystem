@@ -231,14 +231,19 @@ Deno.test('known: saved settings keep only today\'s ids, and a setting since ren
 	assertEquals(core.known(core.defaults()), core.defaults());
 });
 
-Deno.test('storage: a breeding state saved under another gene list or model is discarded', () => {
+Deno.test('storage: a breeding state saved under another gene list is discarded', () => {
 	const breeder = { pool: [], runs: 3, best: 9 };
-	const today = { genes: ALL, model: 'classic', breed: true, unlocked: ['radius'], breeder, live: null };
-	assertEquals(core.loadBreeding({ ...today, genes: undefined }, 'classic'), null);
-	assertEquals(core.loadBreeding({ ...today, genes: ALL.slice(1) }, 'classic'), null);
-	assertEquals(core.loadBreeding(today, 'e=m*a'), null);
-	assertEquals(core.loadBreeding(today, 'classic'), today);
-	assertEquals(core.loadBreeding(null, 'classic'), null);
+	const today = { genes: ALL, breed: true, unlocked: ['radius'], breeder, live: null };
+	assertEquals(core.loadBreeding({ ...today, genes: undefined }), null);
+	assertEquals(core.loadBreeding({ ...today, genes: ALL.slice(1) }), null);
+	assertEquals(core.loadBreeding(today), today);
+	assertEquals(core.loadBreeding(null), null);
+});
+
+Deno.test('storage: each model keeps its own run, breeding and presets', () => {
+	const [classic, momentum] = ['classic', 'e=m*a'].map(core.storageKeys);
+	for (const key of ['run', 'breeding', 'presets']) assert(classic[key] !== momentum[key], key);
+	assertEquals(classic, { run: 'classic', breeding: 'ecosystem.breeding.classic', presets: 'ecosystem.presets.classic' });
 });
 
 Deno.test('genes: breeding may raise any max age to 10,000', () => {

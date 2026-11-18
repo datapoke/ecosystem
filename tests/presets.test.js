@@ -19,6 +19,12 @@ Deno.test('presets: a saved preset holds every setting but the breed flag and lo
 	assertEquals(Object.keys(again), ['Dusk']);
 });
 
+Deno.test('presets: a preset applies in the running model, whatever model it was saved in', () => {
+	const current = { ...core.defaults(), model: 'classic' };
+	assertEquals(core.presetValues('Default', {}, current).model, 'classic');
+	assertEquals(core.presetValues('Old', { Old: { radius: 52, model: 'e=m*a' } }, current).model, 'classic');
+});
+
 Deno.test('presets: a blank name or a built-in name is refused', () => {
 	for (const name of ['', 'Default']) assertEquals(core.savePreset({}, name, core.defaults()), null);
 	assert(core.savePreset({}, 'Default 2', core.defaults()));

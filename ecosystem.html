@@ -12,6 +12,7 @@
 	#panel.open { display: block; }
 	#panel fieldset { border: 1px solid #444; margin: 0 0 8px; }
 	#panel label { display: flex; justify-content: space-between; gap: 12px; margin: 3px 0; }
+	#panel label[hidden] { display: none; }
 	#panel input[type=number], #panel select { width: 90px; }
 	#panel .lock { background: none; border: 0; padding: 0 0 0 4px; cursor: pointer; color: white; vertical-align: middle; }
 	#panel .lock svg { display: block; width: 16px; height: 16px; }
@@ -364,7 +365,6 @@ const FALSE_START = 6000;
 const POOL = 8;
 const REPLAY_EVERY = 3;
 const REPLAY_TOP = 4;
-const BREEDING_KEY = 'ecosystem.breeding';
 
 /** Mean of frames × (1 − pinned) over `runs`, with false starts weighing a quarter. */
 export function score(runs) {
@@ -464,9 +464,9 @@ export function known(values) {
 	return v;
 }
 
-/** A saved breeding state, or null when there is none or it was bred over another gene list or model. */
-export function loadBreeding(saved, model) {
-	return saved && saved.model === model && JSON.stringify(saved.genes) === JSON.stringify(GENE_IDS) ? saved : null;
+/** A saved breeding state, or null when there is none or it was bred over another gene list. */
+export function loadBreeding(saved) {
+	return saved && JSON.stringify(saved.genes) === JSON.stringify(GENE_IDS) ? saved : null;
 }
 
 /** Save `data` under `key`, or remove it when null; without storage, it lasts the session. */
@@ -479,9 +479,14 @@ export function writeStore(storage, key, data) {
 	}
 }
 
-/** Where the running simulation is saved, and how often. */
-const SNAPSHOT_KEY = 'current';
+/** How often the running simulation is saved. */
 const PERSIST_EVERY = 60_000;
+
+/** Where the page remembers the model last used. */
+const MODEL_KEY = 'ecosystem.model';
+
+/** Where `model` keeps its run (in IndexedDB), its breeding and its presets (in localStorage). */
+export const storageKeys = (model) => ({ run: model, breeding: `ecosystem.breeding.${model}`, presets: `ecosystem.presets.${model}` });
 
 /** The page's database, holding one `snapshots` store. */
 export function openSnapshots(database) {
@@ -510,11 +515,10 @@ export const PRESETS = {
 	'Default': {},
 };
 
-const PRESETS_KEY = 'ecosystem.presets';
-
-/** The settings preset `name` stands for, keeping the current breed flag and locks. */
+/** The settings preset `name` stands for, keeping the running model, breed flag and locks. */
 export function presetValues(name, saved, current) {
-	return { ...defaults(), ...known((Object.hasOwn(PRESETS, name) ? PRESETS : saved)[name]), breed: current.breed, unlocked: current.unlocked };
+	const { model, breed, unlocked } = current;
+	return { ...defaults(), ...known((Object.hasOwn(PRESETS, name) ? PRESETS : saved)[name]), model, breed, unlocked };
 }
 
 /** `saved` with `values` stored as `name`, or null for a blank or built-in name. */
@@ -1933,26 +1937,49 @@ const warn = (what) => (error) => console.warn(`${what} failed:`, error);
 
 class App {
 	/** `snapshot` is the saved run to resume, if any; `db` the promised database it came from. */
-	constructor(device, context, sim, renderer, dom, db, snapshot) {
+	constructor(device, context, sim, renderer, dom, db, model, snapshot) {
 		Object.assign(this, { device, context, sim, renderer, dom, db });
-		this.values = snapshot ? { ...defaults(), ...known(snapshot.values) } : defaults();
 		this.census = new Census(device);
 		this.rate = new FrameRate();
-		this.presets = readStore(dom.storage, PRESETS_KEY) ?? {};
-		const stored = readStore(dom.storage, BREEDING_KEY);
-		const saved = loadBreeding(stored, this.values.model);
-		if (stored && !saved) writeStore(dom.storage, BREEDING_KEY, null);
-		this.breeder = new Breeder(saved?.breeder);
-		if (saved) Object.assign(this.values, { breed: saved.breed, unlocked: saved.unlocked });
-		// A resumed run is still live: it is scored when it ends.
-		if (!snapshot && saved?.live) this.breeder.record({ ...this.values, ...saved.live.genome }, saved.live.run);
-		if (!snapshot && this.values.breed) this.values = this.breeder.next(this.values);
+		this.enter(model, snapshot);
 		this.buildPanel();
 		this.resize();
 		this.restart(snapshot);
 		addEventListener('resize', () => this.resize());
 		dom.canvas.addEventListener('click', () => dom.panel.classList.toggle('open'));
 		requestAnimationFrame((time) => this.frame(time));
+	}
+
+	/** Take up `model`: its settings from `snapshot` or its defaults, its breeding and its presets. */
+	enter(model, snapshot) {
+		const { storage } = this.dom;
+		this.keys = storageKeys(model);
+		writeStore(storage, MODEL_KEY, model);
+		this.values = { ...defaults(), ...(snapshot ? known(snapshot.values) : {}), model };
+		this.presets = readStore(storage, this.keys.presets) ?? {};
+		const stored = readStore(storage, this.keys.breeding);
+		const saved = loadBreeding(stored);
+		if (stored && !saved) writeStore(storage, this.keys.breeding, null);
+		this.breeder = new Breeder(saved?.breeder);
+		if (saved) Object.assign(this.values, { breed: saved.breed, unlocked: saved.unlocked });
+		// A resumed run is still live: it is scored when it ends.
+		if (!snapshot && saved?.live) this.breeder.record({ ...this.values, ...saved.live.genome }, saved.live.run);
+		if (!snapshot && this.values.breed) this.values = this.breeder.next(this.values);
+	}
+
+	/** Save this model's run and breeding, then resume `model`'s, or start it from its defaults. */
+	async switchModel(model) {
+		clearInterval(this.persisting);
+		this.save({ genome: genome(this.values), run: this.run() });
+		await this.persist().catch(warn('Saving the simulation'));
+		const load = (store) => store.get(storageKeys(model).run);
+		const snapshot = resumable(await snapshots(this.db, 'readonly', load).catch(warn('Loading the saved simulation')));
+		this.enter(model, snapshot);
+		this.listPresets();
+		this.sim.values = this.values;
+		this.showValues();
+		this.renderer.setLook(this.values, this.scale);
+		this.restart(snapshot);
 	}
 
 	buildPanel() {
@@ -1999,8 +2026,8 @@ class App {
 		}
 		this.dom.reset.addEventListener('click', () => {
 			this.breeder = new Breeder();
-			this.apply(defaults());
-			writeStore(this.dom.storage, BREEDING_KEY, null);
+			this.apply({ ...defaults(), model: this.values.model });
+			writeStore(this.dom.storage, this.keys.breeding, null);
 		});
 		this.dom.resetBreeding.addEventListener('click', () => {
 			if (!confirm('Forget every bred genome and run?')) return;
@@ -2032,16 +2059,16 @@ class App {
 
 	buildPresets() {
 		const { preset, presetName, presetSave, presetDelete, storage } = this.dom;
-		const list = () => preset.replaceChildren(new Option('Choose a preset', ''),
+		this.listPresets = () => preset.replaceChildren(new Option('Choose a preset', ''),
 			...[...Object.keys(PRESETS), ...Object.keys(this.presets)].map((name) => new Option(name, name)));
 		const store = (next, refusal) => {
 			presetName.setCustomValidity(next ? '' : refusal);
 			if (!next) return presetName.reportValidity();
 			this.presets = next;
-			writeStore(storage, PRESETS_KEY, next);
-			list();
+			writeStore(storage, this.keys.presets, next);
+			this.listPresets();
 		};
-		list();
+		this.listPresets();
 		preset.addEventListener('change', () => {
 			if (!preset.value) return;
 			presetName.value = preset.value;
@@ -2069,12 +2096,8 @@ class App {
 	}
 
 	apply(next) {
+		if (next.model !== this.values.model) return void this.switchModel(next.model);
 		const effects = changeEffect(this.values, next);
-		// Scores from one model say nothing about the other.
-		if (next.model !== this.values.model) {
-			this.breeder = new Breeder();
-			writeStore(this.dom.storage, BREEDING_KEY, null);
-		}
 		const toggled = next.breed !== this.values.breed || next.unlocked !== this.values.unlocked;
 		this.values = next;
 		if (toggled) this.save(null);
@@ -2093,17 +2116,18 @@ class App {
 		this.census.restarted();
 		this.tally = snapshot ? snapshot.tally : { at: 0, samples: 0, pinned: 0 };
 		if (this.values.breed) this.save(null);
-		if (!snapshot) snapshots(this.db, 'readwrite', (store) => store.delete(SNAPSHOT_KEY)).catch(warn('Forgetting the saved simulation'));
+		const { run } = this.keys;
+		if (!snapshot) snapshots(this.db, 'readwrite', (store) => store.delete(run)).catch(warn('Forgetting the saved simulation'));
 		clearInterval(this.persisting);
 		this.persisting = setInterval(() => this.persist().catch(warn('Saving the simulation')), PERSIST_EVERY);
 	}
 
 	/** Save the run with its settings and tally, unless a restart overtakes the read. */
 	async persist() {
-		const { census: { run }, values, tally } = this;
+		const { census: { run }, values, tally, keys } = this;
 		const snapshot = await this.sim.snapshot();
 		if (run !== this.census.run) return;
-		await snapshots(this.db, 'readwrite', (store) => store.put({ ...snapshot, values, tally: { ...tally } }, SNAPSHOT_KEY));
+		await snapshots(this.db, 'readwrite', (store) => store.put({ ...snapshot, values, tally: { ...tally } }, keys.run));
 	}
 
 	resize() {
@@ -2166,7 +2190,7 @@ class App {
 
 	save(live) {
 		const { breed, unlocked } = this.values;
-		writeStore(this.dom.storage, BREEDING_KEY, { genes: GENE_IDS, model: this.values.model, breed, unlocked, breeder: this.breeder.state, live });
+		writeStore(this.dom.storage, this.keys.breeding, { genes: GENE_IDS, breed, unlocked, breeder: this.breeder.state, live });
 	}
 }
 
@@ -2193,8 +2217,11 @@ async function start(dom) {
 		await sim.check();
 		await renderer.check();
 		const db = openSnapshots(dom.database);
-		const snapshot = resumable(await snapshots(db, 'readonly', (store) => store.get(SNAPSHOT_KEY)).catch(warn('Loading the saved simulation')));
-		return new App(device, context, sim, renderer, dom, db, snapshot);
+		const last = readStore(dom.storage, MODEL_KEY);
+		const model = Object.hasOwn(MODELS, last) ? last : defaults().model;
+		const load = (store) => store.get(storageKeys(model).run);
+		const snapshot = resumable(await snapshots(db, 'readonly', load).catch(warn('Loading the saved simulation')));
+		return new App(device, context, sim, renderer, dom, db, model, snapshot);
 	} catch (e) {
 		fail(e.message);
 	}

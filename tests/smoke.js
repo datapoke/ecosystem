@@ -35,7 +35,8 @@ try {
 	const set = (key, value) => page(`(() => { const i = document.getElementById('${key}'); i.value = '${value}'; i.dispatchEvent(new Event('change')); })()`);
 	const readout = () => page(`document.getElementById('readout').textContent`);
 	const tick = (key) => page(`(() => { const i = document.getElementById('${key}'); i.checked = !i.checked; i.dispatchEvent(new Event('change')); })()`);
-	const stored = (key = 'ecosystem.breeding') => page(`localStorage.getItem('${key}')`);
+	const stored = (key = 'ecosystem.breeding.e=m*a') => page(`localStorage.getItem('${key}')`);
+	const value = (id) => page(`document.getElementById('${id}').value`);
 	const check = (ok, message) => {
 		if (!ok) throw new Error(message);
 		console.log(`ok  ${message}`);
@@ -45,12 +46,12 @@ try {
 	await send('Page.navigate', { url: PAGE });
 	await sleep(4000);
 	// A breeding state saved under another gene list, with a run too short to pass for one this test records.
-	await page(`localStorage.setItem('ecosystem.breeding', JSON.stringify({ breed: false, live: null,
+	await page(`localStorage.setItem('ecosystem.breeding.e=m*a', JSON.stringify({ breed: false, live: null,
 		breeder: { pool: [{ genome: { animalBite: 91 }, runs: [{ frames: 400, pinned: 0 }], score: 400 }], runs: 1, best: 400 } }))`);
 	await send('Page.reload');
 	await sleep(4000);
 	check(await page(`document.getElementById('overlay').hidden`), 'no error overlay, even with a breeding state saved under another gene list');
-	check(await page(`(() => { const b = JSON.parse(localStorage.getItem('ecosystem.breeding'));
+	check(await page(`(() => { const b = JSON.parse(localStorage.getItem('ecosystem.breeding.e=m*a'));
 		return b === null || (Array.isArray(b.genes) && !JSON.stringify(b).includes('"animalBite"')); })()`), 'the stale breeding state is discarded');
 	check(/Cycles: [1-9]/.test(await readout()), `frames run: ${JSON.stringify(await readout())}`);
 	check(/FPS: [1-9]/.test(await readout()), `the readout shows frames per second: ${JSON.stringify(await readout())}`);
@@ -58,7 +59,7 @@ try {
 		const r = indexedDB.open('ecosystem');
 		r.onsuccess = () => {
 			if (!r.result.objectStoreNames.contains('snapshots')) return done(null);
-			const g = r.result.transaction('snapshots').objectStore('snapshots').get('current');
+			const g = r.result.transaction('snapshots').objectStore('snapshots').get('e=m*a');
 			g.onsuccess = () => done(g.result?.frame ?? null);
 		};
 	})`);
@@ -76,22 +77,38 @@ try {
 	check(/Predators: [1-7]\b/.test(await readout()), `a capacity change restarts the run: ${JSON.stringify(await readout())}`);
 	const count = async (label) => Number((await readout()).match(new RegExp(`${label}: (\\d+)`))?.[1]);
 	const cycles = await count('Cycles');
-	await set('foodHueOffset', 120);
+	await set('foodHueOffset', 180);
 	await sleep(300);
-	check(await page(`document.getElementById('foodHueOffset').value`) === '120' && await count('Cycles') < cycles,
-		'choosing food hue offset 120 restarts the run');
+	check(await value('foodHueOffset') === '180' && await count('Cycles') < cycles, 'choosing food hue offset 180 restarts the run');
 	await sleep(4000);
-	check(await count('Animals') > 0, `animals still eat at food hue offset 120: ${JSON.stringify(await readout())}`);
-	await set('roam', 'wander');
-	check(await page(`document.getElementById('roam').value`) === 'wander', 'roaming switches to wander');
+	check(await count('Animals') > 0, `animals still eat at food hue offset 180: ${JSON.stringify(await readout())}`);
+	await set('roam', 'spiral');
+	check(await value('roam') === 'spiral', 'roaming switches to spiral');
+	// Each model keeps its own settings, run and breeding.
+	const shown = (id) => page(`!document.getElementById('${id}').closest('label').hidden`);
+	check(await shown('animalThrust') && !(await shown('animalSpeed')), 'e=m*a shows its own settings and hides classic\'s');
+	await set('radius', 77);
 	await set('model', 'classic');
-	check(await page(`!document.getElementById('animalSpeed').closest('label').hidden
-		&& document.getElementById('animalThrust').closest('label').hidden`), 'the classic model shows its own settings and hides e=m*a\'s');
+	await sleep(2000);
+	check(await shown('animalSpeed') && !(await shown('animalThrust')), 'classic shows its own settings and hides e=m*a\'s');
+	check(await value('radius') === '128', `classic starts from its own settings: radius ${await value('radius')}`);
+	await set('animalSpeed', 1.1);
 	await set('model', 'e=m*a');
+	await sleep(2000);
+	check(await value('model') === 'e=m*a' && await value('radius') === '77', `e=m*a resumes with its own settings: radius ${await value('radius')}`);
+	await set('model', 'classic');
+	await sleep(2000);
+	check(await value('animalSpeed') === '1.1', `classic resumes with its own settings: speed ${await value('animalSpeed')}`);
+	check(await stored('ecosystem.breeding.classic') !== null && await stored() !== null, 'each model saves its own breeding state');
+	await send('Page.reload');
+	await sleep(3000);
+	check(await value('model') === 'classic', 'a reload reopens the model last used');
+	await set('model', 'e=m*a');
+	await sleep(2000);
 	await page(`document.getElementById('reset').click()`);
-	check(await page(`document.getElementById('predatorCap').value`) === '50000', 'reset restores the default capacity');
-	check(await page(`document.getElementById('foodHueOffset').value`) === '180' && await page(`document.getElementById('roam').value`) === 'spiral',
-		'reset restores food hue offset 180 and spiral roaming');
+	check(await value('model') === 'e=m*a', 'reset keeps the running model');
+	check(await value('predatorCap') === '100000', 'reset restores the default capacity');
+	check(await value('foodHueOffset') === '120' && await value('roam') === 'wander', 'reset restores food hue offset 120 and wander roaming');
 	const numbers = () => page(`Object.fromEntries([...document.querySelectorAll('#settings input[type=number]')].map((i) => [i.id, Number(i.value)]))`);
 	const locked = (id) => page(`document.getElementById('${id}Lock').ariaPressed === 'true'`);
 	check(await locked('radius') && await locked('plantSizeMutation') && !(await locked('animalBiteShare')) && !(await locked('plantSpread'))
@@ -132,7 +149,6 @@ try {
 	const spawned = await numbers();
 	check(Object.keys(kept).some((id) => spawned[id] !== kept[id]), 'restart while breeding starts a new genome');
 	await tick('breed');
-	const value = (id) => page(`document.getElementById('${id}').value`);
 	const options = () => page(`[...document.getElementById('preset').options].map((o) => o.value)`);
 	const click = (id) => page(`document.getElementById('${id}').click()`);
 	await set('radius', 61);
@@ -149,7 +165,7 @@ try {
 	await set('preset', 'Smoke test');
 	check(await value('radius') === '77' && await value('animalMaxAge') === '157', 'a saved preset applies every setting it saved');
 	await click('presetDelete');
-	check(!(await options()).includes('Smoke test') && !(await stored('ecosystem.presets')).includes('Smoke test'), 'a saved preset deletes');
+	check(!(await options()).includes('Smoke test') && !(await stored('ecosystem.presets.e=m*a')).includes('Smoke test'), 'a saved preset deletes');
 	await page(`document.getElementById('presetName').value = 'Default'`);
 	await click('presetDelete');
 	check((await options()).includes('Default'), 'a built-in preset cannot be deleted');
