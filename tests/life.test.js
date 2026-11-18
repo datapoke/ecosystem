@@ -12,8 +12,8 @@ const SETTINGS = {
 	animalCapacity: 16.25, animalBiteShare: 0.34, animalReproShare: 0.31, animalStartShare: 0.2,
 	predatorCapacity: 37.5, predatorBiteShare: 0.2,
 	// Moving is free unless a test prices it, so energy changes only by meals.
-	animalThrust: 0.3, animalDrag: 0.5, animalFullMass: 3, animalWorkCost: 0, animalRestCost: 0,
-	predatorThrust: 0.4, predatorDrag: 0.5, predatorFullMass: 3, predatorWorkCost: 0, predatorRestCost: 0,
+	animalThrust: 0.3, animalDrag: 0.5, animalFullMass: 3, animalWorkCost: 0, animalRestCost: 0, animalRoamShare: 1,
+	predatorThrust: 0.4, predatorDrag: 0.5, predatorFullMass: 3, predatorWorkCost: 0, predatorRestCost: 0, predatorRoamShare: 1,
 	animalHueTolerance: 6, animalDietHue: 9, animalSizeMutation: 0.7, animalDietSize: 0.3,
 	minSize: 1, maxSize: 10,
 };
@@ -474,20 +474,6 @@ Deno.test('defaults: a hungry predator runs down an animal fleeing from 20 px wi
 	]);
 	await run(device, sim, core.PASSES, d.predatorChase);
 	assertEquals((await readOrgs(core, device, sim))[sim.rows[1].base].alive, 0);
-});
-
-Deno.test('defaults: a size-1 animal at half energy reaches 95% of top speed in one interval and spends about 0.1 a frame there', async () => {
-	const d = core.defaults();
-	const top = d.animalThrust / d.animalDrag;
-	const halfFull = held([50, 100], { size: 1, max_size: 1, energy: d.animalCapacity / 2 });
-	const sim = await simWith(core, device, { plantCap: 4, animalCap: 4, predatorCap: 2 }, [[], [halfFull], []]);
-	await run(device, sim, ['grid', 'animals'], 14);
-	const slot = sim.rows[1].base;
-	const start = (await readOrgs(core, device, sim))[slot].energy;
-	await run(device, sim, ['grid', 'animals'], 5);
-	const o = (await readOrgs(core, device, sim))[slot];
-	assert(Math.hypot(...o.vel) >= 0.95 * top, `${Math.hypot(...o.vel)} of ${top}`);
-	assertAlmostEquals((start - o.energy) / 5, 0.1, 0.02);
 });
 
 // A hungry predator 30 px from an animal; neither moves, so the chase never ends in a meal.

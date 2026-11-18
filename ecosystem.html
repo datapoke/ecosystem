@@ -126,6 +126,8 @@ export const SPECIES = layout('Species', [
 	['hue_mut', 'f32'], ['mate_hue', 'f32'], ['diet_hue', 'f32'], ['size_mut', 'f32'],
 	['mate_size', 'f32'], ['diet_size', 'f32'], ['mate_age', 'f32'], ['fear', 'f32'],
 	['range', 'f32'], ['chase', 'f32'], ['drag', 'f32'], ['rest_cost', 'f32'], ['full_mass', 'f32'], ['roam_share', 'f32'],
+	['move_energy', 'f32'], ['start_energy', 'f32'], ['bite', 'f32'], ['max_energy', 'f32'], ['repro', 'f32'],
+	['speed', 'f32'], ['turn_radius', 'f32'],
 ], 16);
 
 export const PARAMS = layout('Params', [
@@ -133,7 +135,7 @@ export const PARAMS = layout('Params', [
 	['grid', 'vec2u'], ['cells', 'u32'], ['total', 'u32'],
 	['radius', 'f32'], ['roam', 'u32'], ['screen_factor', 'f32'],
 	['min_size', 'f32'], ['max_size', 'f32'], ['food_offset', 'f32'], ['budget', 'u32'],
-	['plant_growth', 'f32'], ['plant_mate_size', 'f32'], ['plant_spread', 'f32'], ['plant_scatter', 'f32'],
+	['plant_growth', 'f32'], ['plant_mate_size', 'f32'], ['plant_spread', 'f32'], ['plant_scatter', 'f32'], ['model', 'u32'],
 	['species', SPECIES, 3],
 ]);
 
@@ -166,6 +168,9 @@ const COLOURS = { hunger: 0, solid: 1 };
 /** Shader encodings of how a consumer steers without prey. */
 const ROAMS = { spiral: 0, wander: 1 };
 
+/** Shader encodings of the simulation models: classic heading and speed, or force and mass. */
+const MODELS = { classic: 0, 'e=m*a': 1 };
+
 /** The most candidates a search reads, per unit of search budget. */
 const READS_PER_BUDGET = 8;
 
@@ -187,16 +192,23 @@ export const SEX = { female: 0, male: 1 };
 /** The settings animals and predators share: defaults and breeding bounds per species, animal first. */
 const CONSUMER = [
 	{ suffix: 'MaxAge', label: 'Max age', def: [1500, 3000], min: 1, breed: [[100, 10000], [150, 10000]] },
-	{ suffix: 'Capacity', label: 'Capacity per lean mass', def: [500, 730], min: 1, breed: [[150, 600], [200, 800]] },
-	{ suffix: 'StartShare', label: 'Starting energy (share)', def: [0.17, 0.11], min: 0.01, max: 1, step: 0.01, breed: [[0.05, 0.5], [0.05, 0.5]] },
-	{ suffix: 'BiteShare', label: 'Bite (share of max energy)', def: [0.28, 0.34], min: 0.01, max: 1, step: 0.01, breed: [[0.05, 0.6], [0.05, 0.6]] },
-	{ suffix: 'ReproShare', label: 'Reproduction threshold (share)', def: [0.54, 0.47], min: 0.01, max: 1, step: 0.01, breed: [[0.2, 0.95], [0.2, 0.95]] },
-	{ suffix: 'FullMass', label: 'Full mass (× lean)', def: [2, 2], min: 1, step: 0.1, breed: [[1, 4], [1, 4]] },
-	{ suffix: 'Thrust', label: 'Thrust', def: [0.126, 0.2], min: 0, step: 0.001, breed: [[0.02, 0.5], [0.02, 0.5]] },
-	{ suffix: 'Drag', label: 'Drag', def: [0.3, 0.3], min: 0.01, step: 0.01, breed: [[0.05, 1], [0.05, 1]] },
-	{ suffix: 'RoamShare', label: 'Roaming speed (share of top)', def: [1, 0.5], min: 0, max: 1, step: 0.01, breed: [[0.2, 1], [0.2, 1]] },
-	{ suffix: 'WorkCost', label: 'Energy per unit of work', def: [0.94, 0.6], min: 0, step: 0.01, breed: [[0.1, 5], [0.1, 5]] },
-	{ suffix: 'RestCost', label: 'Resting cost (per mass)', def: [0.033, 0.03], min: 0, step: 0.001, breed: [[0.005, 0.2], [0.005, 0.2]] },
+	{ suffix: 'MoveEnergy', label: 'Move energy', def: [0.1, 0.09], min: 0, step: 0.01, breed: [[0.05, 1], [0.05, 1]], model: 'classic' },
+	{ suffix: 'StartEnergy', label: 'Starting energy', def: [84, 81], min: 1, breed: [[20, 150], [30, 200]], model: 'classic' },
+	{ suffix: 'Bite', label: 'Bite', def: [140, 250], min: 1, breed: [[50, 200], [50, 250]], model: 'classic' },
+	{ suffix: 'MaxEnergy', label: 'Max energy', def: [500, 730], min: 1, breed: [[150, 600], [200, 800]], model: 'classic' },
+	{ suffix: 'Repro', label: 'Reproduction threshold', def: [270, 340], min: 1, breed: [[70, 600], [80, 800]], model: 'classic' },
+	{ suffix: 'Speed', label: 'Speed', def: [0.42, 0.5], min: 0, step: 0.1, breed: [[0.3, 1.5], [0.5, 2]], model: 'classic' },
+	{ suffix: 'TurnRadius', label: 'Turning radius (px, 0 snaps)', def: [7, 18], min: 0, breed: [[2, 32], [2, 32]], model: 'classic' },
+	{ suffix: 'Capacity', label: 'Capacity per lean mass', def: [500, 730], min: 1, breed: [[150, 600], [200, 800]], model: 'e=m*a' },
+	{ suffix: 'StartShare', label: 'Starting energy (share)', def: [0.17, 0.11], min: 0.01, max: 1, step: 0.01, breed: [[0.05, 0.5], [0.05, 0.5]], model: 'e=m*a' },
+	{ suffix: 'BiteShare', label: 'Bite (share of max energy)', def: [0.28, 0.34], min: 0.01, max: 1, step: 0.01, breed: [[0.05, 0.6], [0.05, 0.6]], model: 'e=m*a' },
+	{ suffix: 'ReproShare', label: 'Reproduction threshold (share)', def: [0.54, 0.47], min: 0.01, max: 1, step: 0.01, breed: [[0.2, 0.95], [0.2, 0.95]], model: 'e=m*a' },
+	{ suffix: 'FullMass', label: 'Full mass (× lean)', def: [10, 5], min: 1, step: 0.1, breed: [[1, 12], [1, 12]], unlocked: false, model: 'e=m*a' },
+	{ suffix: 'Thrust', label: 'Thrust', def: [0.075, 0.1], min: 0, step: 0.001, breed: [[0.02, 0.5], [0.02, 0.5]], unlocked: false, model: 'e=m*a' },
+	{ suffix: 'Drag', label: 'Drag', def: [0.125, 0.1], min: 0.01, step: 0.001, breed: [[0.05, 1], [0.05, 1]], unlocked: false, model: 'e=m*a' },
+	{ suffix: 'RoamShare', label: 'Roaming speed (share of top)', def: [0.5, 0.25], min: 0, max: 1, step: 0.01, breed: [[0.2, 1], [0.2, 1]], model: 'e=m*a' },
+	{ suffix: 'WorkCost', label: 'Energy per unit of work', def: [0.94, 0.6], min: 0, step: 0.01, breed: [[0.1, 5], [0.1, 5]], model: 'e=m*a' },
+	{ suffix: 'RestCost', label: 'Resting cost (per mass)', def: [0.033, 0.03], min: 0, step: 0.001, breed: [[0.005, 0.2], [0.005, 0.2]], model: 'e=m*a' },
 	{ suffix: 'HueMutation', label: 'Hue mutation (°)', def: [13, 3.9], min: 0, breed: [[3, 30], [3, 30]] },
 	{ suffix: 'HueTolerance', label: 'Mate hue tolerance (°)', def: [2.8, 3.2], min: 0, breed: [[1, 30], [1, 30]] },
 	{ suffix: 'DietHue', label: 'Diet hue tolerance (°)', def: [17, 1], min: 0, breed: [[10, 45], [1, 10]] },
@@ -225,6 +237,7 @@ export const SETTINGS = [
 	{ id: 'radius', group: 'Behaviour', label: 'Sensing radius (px)', def: 128, min: 8, breed: [32, 256] },
 	{ id: 'searchBudget', group: 'Behaviour', label: 'Search budget (candidates)', def: 64, min: 1, step: 1, breed: [16, 256] },
 	{ id: 'roam', group: 'Behaviour', label: 'Without prey', def: 'wander', options: Object.keys(ROAMS) },
+	{ id: 'model', group: 'Behaviour', label: 'Model', def: 'e=m*a', apply: 'restart', options: Object.keys(MODELS) },
 	{ id: 'plantMaxAge', group: 'Plants', label: 'Max age', def: 500, min: 1, breed: [20, 10000], unlocked: true },
 	{ id: 'plantAgeJitter', group: 'Plants', label: 'Age jitter', def: 100, min: 0, breed: [0, 1000], unlocked: true },
 	{ id: 'plantGrowth', group: 'Plants', label: 'Growth (% of size/frame)', def: 3.1, min: 0, step: 0.1, breed: [0.2, 5], unlocked: true },
@@ -255,6 +268,9 @@ export const SETTINGS = [
 	{ id: 'markStarvation', group: 'Rendering', label: 'Mark starvation', def: false },
 	{ id: 'markBirths', group: 'Rendering', label: 'Mark births', def: false },
 ].map((s) => ({ apply: 'live', ...s }));
+
+/** Whether `setting` belongs to `model`: settings no model claims belong to both. */
+export const inModel = (setting, model) => !setting.model || setting.model === model;
 
 /** The settings breeding may change, in panel order: all but the breed flag. */
 export const GENES = SETTINGS.filter((s) => s.id !== 'breed');
@@ -293,7 +309,8 @@ const rounded = (x, step = 1) => {
 };
 
 /** The genes `values` leaves unlocked. */
-const unlockedGenes = (values) => GENES.filter(({ id }) => values.unlocked.includes(id));
+/** The unlocked genes of the running model. */
+const unlockedGenes = (values) => GENES.filter((g) => values.unlocked.includes(g.id) && inModel(g, values.model));
 
 /** Just the unlocked genes of `values`. */
 export function genome(values) {
@@ -304,8 +321,9 @@ export function genome(values) {
 const SHARE_GAP = 0.01;
 
 /**
- * `values` with every unlocked number in bounds, and start + bite < repro, as shares
- * of max energy, for each consumer as far as the unlocked shares allow.
+ * `values` with every unlocked number in bounds, and start + bite < repro for each
+ * consumer as far as the unlocked energy settings allow: below max energy in the classic
+ * model, and below the share's breeding bound in e=m*a, where they are shares of max energy.
  */
 export function repair(values) {
 	const v = { ...values };
@@ -316,18 +334,28 @@ export function repair(values) {
 		const x = Math.min(breed[1], Math.max(breed[0], v[id]));
 		v[id] = step === 1 ? Math.round(x) : rounded(x, step);
 	}
-	for (const { prefix: p } of CONSUMER_SPECIES) {
-		const [start, bite, repro] = ['StartShare', 'BiteShare', 'ReproShare'].map((s) => p + s);
-		const meal = () => v[start] + v[bite];
-		const ceiling = GENES.find((g) => g.id === repro).breed[1];
-		// A locked threshold leaves the meal to give way, bite first.
-		let excess = meal() - (free.has(repro) ? ceiling : v[repro]) + SHARE_GAP;
+	// Cuts the bite, then the start, until the two fit under `limit`.
+	const giveWay = (start, bite, limit) => {
+		let excess = v[start] + v[bite] - limit;
 		for (const g of genes.filter((g) => g.id === bite || g.id === start).reverse()) {
 			const cut = Math.max(0, Math.min(excess, v[g.id] - g.breed[0]));
 			v[g.id] = rounded(v[g.id] - cut);
 			excess -= cut;
 		}
-		if (free.has(repro)) v[repro] = Math.min(ceiling, Math.max(rounded(meal() + SHARE_GAP), v[repro]));
+	};
+	for (const { prefix: p } of CONSUMER_SPECIES) {
+		const [start, bite, repro, max] = ['StartEnergy', 'Bite', 'Repro', 'MaxEnergy'].map((s) => p + s);
+		const maxBound = GENES.find((g) => g.id === max).breed[1];
+		if (free.has(max)) v[max] = Math.min(maxBound, Math.max(v[max], rounded(v[start] + v[bite] + 20), free.has(repro) ? 0 : v[repro] + 1));
+		// A locked threshold leaves the meal to give way.
+		giveWay(start, bite, free.has(repro) ? v[max] - 2 : v[repro] - 1);
+		if (free.has(repro)) v[repro] = Math.min(v[max] - 1, Math.max(rounded(v[start] + v[bite] + 1), v[repro]));
+
+		const [startShare, biteShare, reproShare] = ['StartShare', 'BiteShare', 'ReproShare'].map((s) => p + s);
+		const ceiling = GENES.find((g) => g.id === reproShare).breed[1];
+		giveWay(startShare, biteShare, (free.has(reproShare) ? ceiling : v[reproShare]) - SHARE_GAP);
+		const shares = rounded(v[startShare] + v[biteShare] + SHARE_GAP);
+		if (free.has(reproShare)) v[reproShare] = Math.min(ceiling, Math.max(shares, v[reproShare]));
 	}
 	return v;
 }
@@ -436,9 +464,9 @@ export function known(values) {
 	return v;
 }
 
-/** A saved breeding state, or null when there is none or it was bred over another gene list. */
-export function loadBreeding(saved) {
-	return saved && JSON.stringify(saved.genes) === JSON.stringify(GENE_IDS) ? saved : null;
+/** A saved breeding state, or null when there is none or it was bred over another gene list or model. */
+export function loadBreeding(saved, model) {
+	return saved && saved.model === model && JSON.stringify(saved.genes) === JSON.stringify(GENE_IDS) ? saved : null;
 }
 
 /** Save `data` under `key`, or remove it when null; without storage, it lasts the session. */
@@ -543,8 +571,17 @@ fn lean_mass(o: Org) -> f32 {
   return o.size * o.size;
 }
 
+const CLASSIC = ${MODELS.classic}u;
+
+// Each model's energy values; the species row zeroes the other model's part.
 fn max_energy(s: u32, o: Org) -> f32 {
-  return params.species[s].capacity * lean_mass(o);
+  let sp = params.species[s];
+  return sp.capacity * lean_mass(o) + sp.max_energy;
+}
+
+fn repro_energy(s: u32, o: Org) -> f32 {
+  let sp = params.species[s];
+  return sp.repro_share * max_energy(s, o) + sp.repro;
 }
 
 fn species_of(i: u32) -> u32 {
@@ -813,7 +850,7 @@ fn accepts(mode: u32, s: u32, t: u32, i: u32, o: Org, j: u32) -> bool {
       && abs(p.max_size - o.max_size) <= sp.mate_size
       && hue_dist(p.hue, o.hue) <= sp.mate_hue;
   }
-  return (mode == SEARCH_PARTNER || p.energy >= sp.repro_share * max_energy(s, p))
+  return (mode == SEARCH_PARTNER || p.energy >= repro_energy(s, p))
     && p.sex != o.sex
     && abs(p.size - o.size) <= sp.mate_size
     && hue_dist(p.hue, o.hue) <= sp.mate_hue;
@@ -945,7 +982,7 @@ fn main(@builtin(global_invocation_id) g: vec3u) {
 const CONSUMERS = LIFE + `
 override SPECIES: u32;
 
-// A hunter eats food within this many px of where the food is heading.
+// A hunter eats within this many px of its aim; classic widens it to its turn.
 const REACH = 1.0;
 
 // Lean mass, plus (full mass − 1) × lean mass for each max energy it holds.
@@ -963,10 +1000,21 @@ fn steer(v: ptr<function, vec2f>, want: vec2f, m: f32, thrust: f32, drag: f32) -
   return min(n, thrust);
 }
 
+// The heading of v; a classic consumer at rest keeps heading 0.
+fn angle(v: vec2f) -> f32 {
+  return select(atan2(v.y, v.x), 0.0, all(v == vec2f(0.0)));
+}
+
 // The heading of velocity v, or a random one at rest.
 fn heading(v: vec2f, r: ptr<function, u32>) -> f32 {
   if (all(v == vec2f(0.0))) { return rand(r) * 6.2831853; }
-  return atan2(v.y, v.x);
+  return angle(v);
+}
+
+// A roamer's turn this frame: a random drift, or the spiral's at rate k.
+fn roam_turn(fed: bool, k: f32, turn_sign: f32, r: ptr<function, u32>) -> f32 {
+  if (params.roam == ${ROAMS.wander}u) { return (rand(r) * 2.0 - 1.0) * ${WANDER}; }
+  return select(-1.0, 1.0, fed) * turn_sign * k * k;
 }
 
 fn agent_child(o: Org, r: ptr<function, u32>) -> Org {
@@ -977,7 +1025,11 @@ fn agent_child(o: Org, r: ptr<function, u32>) -> Org {
   c.size = mutate_size(o.size, sp.size_mut, r);
   c.max_size = c.size;
   c.hue = mutate_hue(o.hue, sp.hue_mut, r);
-  c.energy = sp.start_share * max_energy(SPECIES, c);
+  c.energy = sp.start_share * max_energy(SPECIES, c) + sp.start_energy;
+  if (params.model == CLASSIC) {
+    let dir = rand(r) * 6.2831853;
+    c.vel = (sp.speed * params.screen_factor + rand(r) - 0.5) * vec2f(cos(dir), sin(dir));
+  }
   c.max_age = sp.max_age + sp.age_jitter * rand(r);
   c.sex = select(FEMALE, MALE, rand(r) < 0.5);
   c.focus = NONE;
@@ -993,8 +1045,8 @@ fn main(@builtin(global_invocation_id) g: vec3u) {
   if (o.alive == 0u) { return; }
   var r = seed_for(i, 2u + SPECIES);
   let full_energy = max_energy(SPECIES, o);
-  let repro = sp.repro_share * full_energy;
-  let bite = sp.bite_share * full_energy;
+  let repro = repro_energy(SPECIES, o);
+  let bite = sp.bite_share * full_energy + sp.bite;
   if (collect_owed(i)) { o.energy -= repro; }
   o.age += 1.0;
   if (o.age >= o.max_age || o.energy <= 0.0) {
@@ -1051,45 +1103,70 @@ fn main(@builtin(global_invocation_id) g: vec3u) {
   // A fed hunter roams while its food is within range.
   let stalking = hunting && fed && dist <= sp.range;
 
-  let m = mass(SPECIES, o);
-  let thrust = sp.thrust * params.screen_factor;
-  let top = thrust / sp.drag;
-  // Flat out when fleeing or chasing a partner; else slower past 1/4 full.
-  let speed = select(top * min(1.0, full_energy * 0.25 / o.energy), top, fleeing || partnered);
-  var want: vec2f;
-  if (fleeing) {
-    want = o.flee * speed;
-  } else if (partnered && dist <= ${KEEP}.0) {
-    want = focus_vel;
-  } else if (o.focus != NONE && !stalking) {
-    // No faster than it can shed by the target, nor past it this frame.
-    let closing = min(min(speed, sqrt(2.0 * thrust / m * dist)), dist);
-    want = focus_vel + d / max(dist, 1e-6) * closing;
-  } else {
-    var h = heading(o.vel, &r);
-    if (params.roam == ${ROAMS.wander}u) {
-      h += (rand(&r) * 2.0 - 1.0) * ${WANDER};
-    } else if (fed) {
-      let k = (bite - deficit) / bite / 4.0;
-      h += sp.turn_sign * k * k;
+  let spiral = select(o.energy / full_energy, (bite - deficit) / bite, fed) / 4.0;
+  // The point a hunter must reach to eat, and how near.
+  var aim = focus_pos + focus_vel;
+  var reach = REACH;
+  if (params.model == CLASSIC) {
+    // A classic consumer keeps its heading and base speed as one vector.
+    let base = length(o.vel);
+    var dir = angle(o.vel);
+    // Only females seek partners; she and a fleeing animal run at top speed.
+    let rushing = fleeing || (partnered && dist > ${KEEP}.0);
+    var speed = base;
+    if (!rushing && o.energy >= full_energy * 0.25) { speed = base * full_energy * 0.25 / o.energy; }
+    // A consumer turns no tighter than its turning radius; 0 snaps.
+    let turn = select(0.0, speed / sp.turn_radius, sp.turn_radius > 0.0);
+    if ((fleeing || o.focus != NONE) && !stalking) {
+      var want = select(atan2(d.y, d.x), angle(o.flee), fleeing);
+      if (partnered && dist <= ${KEEP}.0) { want = angle(focus_vel); }
+      if (sp.turn_radius <= 0.0) {
+        dir = want;
+      } else {
+        dir += clamp(atan2(sin(want - dir), cos(want - dir)), -turn, turn);
+      }
     } else {
-      let k = o.energy / full_energy / 4.0;
-      h -= sp.turn_sign * k * k;
+      dir += roam_turn(fed, spiral, sp.turn_sign, &r);
     }
-    want = speed * sp.roam_share * vec2f(cos(h), sin(h));
+    o.vel = base * vec2f(cos(dir), sin(dir));
+    o.prev = o.pos;
+    o.pos = wrap(o.pos + speed * vec2f(cos(dir), sin(dir)));
+    o.energy -= sp.move_energy;
+    // A turn-limited hunter orbits food inside its turning radius: reach it.
+    if (turn > 0.0) { reach = max(reach, speed / (2.0 * sin(turn / 2.0))); }
+    aim = focus_pos;
+  } else {
+    let m = mass(SPECIES, o);
+    let thrust = sp.thrust * params.screen_factor;
+    let top = thrust / sp.drag;
+    // Flat out when fleeing or chasing a partner; else slower past 1/4 full.
+    let speed = select(top * min(1.0, full_energy * 0.25 / o.energy), top, fleeing || partnered);
+    var want: vec2f;
+    if (fleeing) {
+      want = o.flee * speed;
+    } else if (partnered && dist <= ${KEEP}.0) {
+      want = focus_vel;
+    } else if (o.focus != NONE && !stalking) {
+      // No faster than it can shed by the target, nor past it this frame.
+      let closing = min(min(speed, sqrt(2.0 * thrust / m * dist)), dist);
+      want = focus_vel + d / max(dist, 1e-6) * closing;
+    } else {
+      let h = heading(o.vel, &r) + roam_turn(fed, spiral, sp.turn_sign, &r);
+      want = speed * sp.roam_share * vec2f(cos(h), sin(h));
+    }
+    var vel = o.vel;
+    let force = steer(&vel, want, m, thrust, sp.drag);
+    // Work: the force over the distance its mean speed covers this frame.
+    let mean_speed = (length(o.vel) + length(vel)) / 2.0;
+    o.vel = vel;
+    o.prev = o.pos;
+    o.pos = wrap(o.pos + o.vel);
+    let s2 = params.screen_factor * params.screen_factor;
+    o.energy -= sp.work_cost * force * mean_speed / s2 + sp.rest_cost * m;
   }
-  var vel = o.vel;
-  let force = steer(&vel, want, m, thrust, sp.drag);
-  // Work: the force over the distance its mean speed covers this frame.
-  let mean_speed = (length(o.vel) + length(vel)) / 2.0;
-  o.vel = vel;
-  o.prev = o.pos;
-  o.pos = wrap(o.pos + o.vel);
-  let s2 = params.screen_factor * params.screen_factor;
-  o.energy -= sp.work_cost * force * mean_speed / s2 + sp.rest_cost * m;
 
   var ate = false;
-  if (hunting && full_energy - o.energy >= bite && length(wrap_delta(focus_pos + focus_vel - o.pos)) <= REACH) {
+  if (hunting && full_energy - o.energy >= bite && length(wrap_delta(aim - o.pos)) <= reach) {
     if (claim(o.focus)) {
       o.energy += bite;
       o.chase = 0u;
@@ -1234,9 +1311,15 @@ export function speciesRows(v) {
 		base: base[s], cap: caps[s], range: foodRange(v, p, preyFear), ...own,
 		max_age: v[`${p}MaxAge`], start_share: v[`${p}StartShare`], full_mass: v[`${p}FullMass`],
 		bite_share: v[`${p}BiteShare`], capacity: v[`${p}Capacity`], repro_share: v[`${p}ReproShare`],
-		thrust: v[`${p}Thrust`], drag: v[`${p}Drag`], roam_share: v[`${p}RoamShare`], work_cost: v[`${p}WorkCost`], rest_cost: v[`${p}RestCost`],
+		thrust: v[`${p}Thrust`], drag: v[`${p}Drag`], roam_share: v[`${p}RoamShare`],
+		move_energy: v[`${p}MoveEnergy`], start_energy: v[`${p}StartEnergy`], bite: v[`${p}Bite`], max_energy: v[`${p}MaxEnergy`],
+		repro: v[`${p}Repro`], speed: v[`${p}Speed`], turn_radius: v[`${p}TurnRadius`], work_cost: v[`${p}WorkCost`], rest_cost: v[`${p}RestCost`],
 		hue_mut: v[`${p}HueMutation`], mate_hue: v[`${p}HueTolerance`], diet_hue: v[`${p}DietHue`],
 		size_mut: v[`${p}SizeMutation`], mate_size: v[`${p}SizeMutation`], diet_size: v[`${p}DietSize`],
+		// Energy is a share of max energy plus a fixed part; one is zero per model.
+		...(v.model === 'classic'
+			? { capacity: 0, start_share: 0, bite_share: 0, repro_share: 0 }
+			: { max_energy: 0, start_energy: 0, bite: 0, repro: 0 }),
 	});
 	return [
 		{
@@ -1257,7 +1340,7 @@ export function paramsFor(v, world, frame, seed) {
 		cells: grid[0] * grid[1],
 		total: species[2].base + species[2].cap,
 		radius: v.radius, roam: ROAMS[v.roam], screen_factor: screenFactor(world),
-		min_size: v.minSize, max_size: v.maxSize, food_offset: v.foodHueOffset, budget: v.searchBudget, species,
+		min_size: v.minSize, max_size: v.maxSize, food_offset: v.foodHueOffset, budget: v.searchBudget, model: MODELS[v.model], species,
 		plant_growth: v.plantGrowth / 100, plant_mate_size: v.plantMateSize, plant_spread: v.plantSpread, plant_scatter: v.plantScatter,
 	};
 }
@@ -1265,6 +1348,7 @@ export function paramsFor(v, world, frame, seed) {
 /** A random starting population: 20% of plant capacity, 10% of animal and 5% of predator capacity (at least two each), hues one food offset apart, consumers either sex. */
 export function seedPopulation(v, world, random = Math.random) {
 	const rows = speciesRows(v);
+	const sf = screenFactor(world);
 	const plantHue = Math.floor(random() * 360);
 	const clamp = (x) => Math.min(v.maxSize, Math.max(v.minSize, x));
 	const size = (s) => clamp(v.startSize + random() * rows[s].size_mut * 2 - rows[s].size_mut);
@@ -1279,10 +1363,14 @@ export function seedPopulation(v, world, random = Math.random) {
 	const agent = (s) => () => {
 		const pos = at();
 		const z = size(s);
-		return {
-			pos, prev: pos, size: z, max_size: z, hue: hue(s), energy: rows[s].start_share * rows[s].capacity * z * z, max_age: maxAge(s),
+		const own = {
+			pos, prev: pos, size: z, max_size: z, hue: hue(s), energy: rows[s].start_share * rows[s].capacity * z * z + rows[s].start_energy, max_age: maxAge(s),
 			age: Math.floor(random() * RETARGET), sex: random() < 0.5 ? SEX.male : SEX.female,
 		};
+		if (v.model !== 'classic') return own;
+		// A classic consumer keeps its heading and rolled speed as one vector.
+		const [dir, speed] = [random() * Math.PI * 2, rows[s].speed * sf + random() - 0.5];
+		return { ...own, vel: [speed * Math.cos(dir), speed * Math.sin(dir)] };
 	};
 	const count = (s, share) => Math.min(rows[s].cap, Math.max(2, Math.floor(rows[s].cap * share)));
 	return [
@@ -1852,7 +1940,7 @@ class App {
 		this.rate = new FrameRate();
 		this.presets = readStore(dom.storage, PRESETS_KEY) ?? {};
 		const stored = readStore(dom.storage, BREEDING_KEY);
-		const saved = loadBreeding(stored);
+		const saved = loadBreeding(stored, this.values.model);
 		if (stored && !saved) writeStore(dom.storage, BREEDING_KEY, null);
 		this.breeder = new Breeder(saved?.breeder);
 		if (saved) Object.assign(this.values, { breed: saved.breed, unlocked: saved.unlocked });
@@ -1871,6 +1959,7 @@ class App {
 		const { form } = this.dom;
 		this.inputs = new Map();
 		this.locks = new Map();
+		this.rows = new Map();
 		const groups = new Map();
 		for (const s of SETTINGS) {
 			if (!groups.has(s.group)) {
@@ -1899,6 +1988,7 @@ class App {
 			label.append(controls);
 			groups.get(s.group).append(label);
 			this.inputs.set(s.id, input);
+			this.rows.set(s, label);
 			const commit = (event) => {
 				if (s.apply === 'restart' && event.type === 'input') return;
 				const raw = input.type === 'checkbox' ? input.checked : input.value;
@@ -1966,6 +2056,7 @@ class App {
 	}
 
 	showValues() {
+		for (const [s, row] of this.rows) row.hidden = !inModel(s, this.values.model);
 		for (const [id, input] of this.inputs) {
 			if (input.type === 'checkbox') input.checked = this.values[id];
 			else if (document.activeElement !== input) input.value = this.values[id];
@@ -1979,6 +2070,11 @@ class App {
 
 	apply(next) {
 		const effects = changeEffect(this.values, next);
+		// Scores from one model say nothing about the other.
+		if (next.model !== this.values.model) {
+			this.breeder = new Breeder();
+			writeStore(this.dom.storage, BREEDING_KEY, null);
+		}
 		const toggled = next.breed !== this.values.breed || next.unlocked !== this.values.unlocked;
 		this.values = next;
 		if (toggled) this.save(null);
@@ -2070,7 +2166,7 @@ class App {
 
 	save(live) {
 		const { breed, unlocked } = this.values;
-		writeStore(this.dom.storage, BREEDING_KEY, { genes: GENE_IDS, breed, unlocked, breeder: this.breeder.state, live });
+		writeStore(this.dom.storage, BREEDING_KEY, { genes: GENE_IDS, model: this.values.model, breed, unlocked, breeder: this.breeder.state, live });
 	}
 }
 

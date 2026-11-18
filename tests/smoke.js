@@ -84,6 +84,10 @@ try {
 	check(await count('Animals') > 0, `animals still eat at food hue offset 120: ${JSON.stringify(await readout())}`);
 	await set('roam', 'wander');
 	check(await page(`document.getElementById('roam').value`) === 'wander', 'roaming switches to wander');
+	await set('model', 'classic');
+	check(await page(`!document.getElementById('animalSpeed').closest('label').hidden
+		&& document.getElementById('animalThrust').closest('label').hidden`), 'the classic model shows its own settings and hides e=m*a\'s');
+	await set('model', 'e=m*a');
 	await page(`document.getElementById('reset').click()`);
 	check(await page(`document.getElementById('predatorCap').value`) === '50000', 'reset restores the default capacity');
 	check(await page(`document.getElementById('foodHueOffset').value`) === '180' && await page(`document.getElementById('roam').value`) === 'spiral',
