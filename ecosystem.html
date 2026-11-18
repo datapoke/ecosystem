@@ -685,11 +685,6 @@ fn bite_energy(s: u32, o: Org) -> f32 {
   return sp.bite_share * max_energy(s, o) + sp.bite;
 }
 
-// Hungry: room for a whole bite.
-fn hungry(s: u32, o: Org) -> bool {
-  return max_energy(s, o) - o.energy >= bite_energy(s, o);
-}
-
 fn species_of(i: u32) -> u32 {
   if (i >= params.species[2].base) { return 2u; }
   if (i >= params.species[1].base) { return 1u; }
@@ -766,18 +761,26 @@ fn main(@builtin(global_invocation_id) g: vec3u) {
 }
 `;
 
-// Clears each claim whose hunter no longer hunts its prey hungry, after deaths and before births.
+// A hunter's target is its claim: prey j's word holds its slot + 1, 0 if none.
+// Needs a locks binding.
+const HUNTER_OF = `
+fn hunter_of(j: u32) -> u32 {
+  let word = atomicLoad(&locks[lock(j, HUNTED)]);
+  return select(word - 1u, NONE, word == 0u);
+}
+`;
+
+// Clears each claim whose hunter is dead or after other prey.
+// Runs after deaths and before births.
 const LAPSE = COMMON + `
 @group(0) @binding(1) var<storage, read> orgs: array<Org>;
 @group(0) @binding(2) var<storage, read_write> locks: array<atomic<u32>>;
-
+${HUNTER_OF}
 @compute @workgroup_size(${WG})
 fn main(@builtin(global_invocation_id) g: vec3u) {
   if (g.x >= params.total) { return; }
-  let word = atomicLoad(&locks[lock(g.x, HUNTED)]);
-  if (word == 0u) { return; }
-  let hunter = orgs[word - 1u];
-  if (hunter.alive == 0u || hunter.focus != g.x || !hungry(species_of(word - 1u), hunter)) {
+  let h = hunter_of(g.x);
+  if (h != NONE && (orgs[h].alive == 0u || orgs[h].focus != g.x)) {
     atomicStore(&locks[lock(g.x, HUNTED)], 0u);
   }
 }
@@ -924,11 +927,15 @@ fn collect_owed(i: u32) -> bool {
   return atomicExchange(&locks[lock(i, OWED)], 0u) == 1u;
 }
 
-// A hungry hunter's claim on prey j holds its slot + 1. Every claim stands until the next commit,
-// which clears those whose hunter no longer hunts j hungry.
+// Hungry: room for a whole bite.
+fn hungry(s: u32, o: Org) -> bool {
+  return max_energy(s, o) - o.energy >= bite_energy(s, o);
+}
+
+${HUNTER_OF}
 fn hunted_by_another(i: u32, j: u32) -> bool {
-  let word = atomicLoad(&locks[lock(j, HUNTED)]);
-  return word != 0u && word != i + 1u;
+  let h = hunter_of(j);
+  return h != NONE && h != i;
 }
 
 // Claims unclaimed prey j for hunter i; true when i holds it.
@@ -965,17 +972,9 @@ fn mutate_hue(hue: f32, m: f32, r: ptr<function, u32>) -> f32 {
 
 const SEARCH_FOOD = 0u;
 const SEARCH_MATE = 1u;
-const SEARCH_THREAT = 2u;
-const SEARCH_PARTNER = 3u;
-// Food for a hungry hunter: prey another hungry hunter has claimed is passed over.
-const SEARCH_HUNT = 4u;
+const SEARCH_PARTNER = 2u;
 const FEMALE = ${SEX.female}u;
 const MALE = ${SEX.male}u;
-// A push shorter than this is one whose threats cancel out.
-const CANCELLED = 1e-6;
-
-// The summed push away from every threat the last threat search accepted.
-var<private> threat_push: vec2f;
 
 fn edible(eater: Org, s: u32, food: Org) -> bool {
   let sp = params.species[s];
@@ -984,21 +983,11 @@ fn edible(eater: Org, s: u32, food: Org) -> bool {
     && hd >= params.food_offset - sp.diet_hue && hd <= params.food_offset + sp.diet_hue;
 }
 
-// The species that eats species s, or NONE.
-fn eater_of(s: u32) -> u32 {
-  for (var t = 0u; t < 3u; t++) {
-    if (params.species[t].food == s) { return t; }
-  }
-  return NONE;
-}
-
-// Whether o, of species s, accepts j of species t, the species it searches.
-fn accepts(mode: u32, s: u32, t: u32, i: u32, o: Org, j: u32) -> bool {
+// Whether o, of species s, accepts j; food another hunter targets is not.
+fn accepts(mode: u32, s: u32, i: u32, o: Org, j: u32) -> bool {
   let p = orgs[j];
   if (j == i || claimed(j)) { return false; }
-  if (mode == SEARCH_FOOD) { return edible(o, s, p); }
-  if (mode == SEARCH_HUNT) { return edible(o, s, p) && !hunted_by_another(i, j); }
-  if (mode == SEARCH_THREAT) { return edible(p, t, o); }
+  if (mode == SEARCH_FOOD) { return edible(o, s, p) && !hunted_by_another(i, j); }
   let sp = params.species[s];
   if (s == 0u) {
     return p.size >= params.plant_mate_size * p.max_size
@@ -1019,19 +1008,10 @@ fn overlap(k: u32, span: u32, f: f32) -> f32 {
 
 // Food: the nearest acceptable organism of the food species within the radius.
 // Mate: the first acceptable organism of the same species within the radius.
-// Threat: an organism able to eat it within its fear distance and the radius;
-// it sums every such organism's push away into threat_push.
 // Partner: the nearest of its species it could mate with, fed or not, within the radius.
 fn search(mode: u32, s: u32, i: u32, o: Org) -> u32 {
-  var t = s;
+  let t = select(s, params.species[s].food, mode == SEARCH_FOOD);
   var best_d = params.radius;
-  if (mode == SEARCH_FOOD || mode == SEARCH_HUNT) { t = params.species[s].food; }
-  if (mode == SEARCH_THREAT) {
-    threat_push = vec2f(0.0);
-    t = eater_of(s);
-    best_d = min(params.species[s].fear, best_d);
-  }
-  if (t == NONE) { return NONE; }
   // A cell spans at least the radius, so the 3×3 block round home holds the circle.
   let g = vec2i(params.grid);
   // A grid under 3 cells wide wraps onto itself: walk distinct cells only.
@@ -1069,16 +1049,10 @@ fn search(mode: u32, s: u32, i: u32, o: Org) -> u32 {
       c++;
     }
     let j = sorted[first[c] + k];
-    let delta = wrap_delta(orgs[j].pos - o.pos);
-    let d = length(delta);
-    if (d <= best_d && accepts(mode, s, t, i, o, j)) {
+    let d = length(wrap_delta(orgs[j].pos - o.pos));
+    if (d <= best_d && accepts(mode, s, i, o, j)) {
       if (mode == SEARCH_MATE) { return j; }
       best = j;
-      // The limit stays fixed, so a threat read after a nearer one counts.
-      if (mode == SEARCH_THREAT) {
-        threat_push -= delta / max(d, 1e-6) * (1.0 - d / params.species[s].fear);
-        continue;
-      }
       best_d = d;
     }
   }
@@ -1219,23 +1193,26 @@ fn main(@builtin(global_invocation_id) g: vec3u) {
     o.focus = NONE;
     // A unit vector to run along until the next retarget; zero is calm.
     o.flee = vec2f(0.0);
-    let threatened = sp.fear > 0.0 && search(SEARCH_THREAT, SPECIES, i, o) != NONE;
-    if (threatened) {
-      // Pushes that cancel leave the animal on its own heading.
-      var a = atan2(threat_push.y, threat_push.x);
-      if (length(threat_push) < CANCELLED) { a = heading(o.vel, &r); }
-      var veer = i ^ pcg(o.gen ^ pcg(params.seed ^ (u32(o.age) / ${RETARGET}u)));
-      a += (rand(&veer) * 2.0 - 1.0) * ${FLEE_JINK};
-      o.flee = vec2f(cos(a), sin(a));
+    // An animal fears only its chaser, once within its fear distance.
+    let chaser = hunter_of(i);
+    var threatened = false;
+    if (sp.fear > 0.0 && chaser != NONE) {
+      let away = wrap_delta(o.pos - orgs[chaser].pos);
+      threatened = length(away) <= min(sp.fear, params.radius);
+      if (threatened) {
+        // A chaser on top of it points nowhere: it runs on its own heading.
+        var a = angle(away);
+        if (all(away == vec2f(0.0))) { a = heading(o.vel, &r); }
+        var veer = i ^ pcg(o.gen ^ pcg(params.seed ^ (u32(o.age) / ${RETARGET}u)));
+        a += (rand(&veer) * 2.0 - 1.0) * ${FLEE_JINK};
+        o.flee = vec2f(cos(a), sin(a));
+      }
     }
     // Fed, a male seeks food and a female a partner.
     let seeks_food = !fed || o.sex == MALE;
-    // Only plants are claimed; predators may close on one animal together.
-    let claims = !fed && sp.food == 0u;
-    let food_search = select(SEARCH_FOOD, SEARCH_HUNT, claims);
-    if (!threatened && !tired) { o.focus = search(select(SEARCH_PARTNER, food_search, seeks_food), SPECIES, i, o); }
-    // A hungry animal claims its plant; one that loses it to another waits for its next retarget.
-    if (claims && o.focus != NONE && !try_hunt(i, o.focus)) { o.focus = NONE; }
+    if (!threatened && !tired) { o.focus = search(select(SEARCH_PARTNER, SEARCH_FOOD, seeks_food), SPECIES, i, o); }
+    // A food target is a claim; a hunter that loses one waits to retarget.
+    if (seeks_food && o.focus != NONE && !try_hunt(i, o.focus)) { o.focus = NONE; }
     if (o.focus != NONE) { o.focus_gen = orgs[o.focus].gen; }
   }
   var focus_pos = vec2f(0.0);

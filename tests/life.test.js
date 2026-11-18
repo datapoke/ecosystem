@@ -1,5 +1,5 @@
 import { assert, assertAlmostEquals, assertEquals } from 'jsr:@std/assert@1';
-import { gpu, loadCore, readOrgs, readU32, run, simWith } from './harness.js';
+import { huntedBy, gpu, huntedWord, loadCore, readOrgs, readU32, run, simWith } from './harness.js';
 
 const core = await loadCore();
 const device = await gpu();
@@ -75,9 +75,10 @@ Deno.test('focus: a focus slot reused by a newborn is dropped', async () => {
 	assertEquals(orgs[41].focus, 0);
 });
 
-// An animal at [100, 100] beside a predator at `at`, and any `more`; a predator of hue 230 eats animals of hue 120 at offset 110.
-const fear = async (animalFear, at, { extra = {}, plants = [], own = {}, more = [] } = {}) => {
-	const sim = await simWith(core, device, { ...SETTINGS, animalFear }, [plants, [animal([100, 100], own)], [animal(at, { hue: 230, ...extra }), ...more]]);
+// An animal at [100, 100] beside a predator at `at`, which chases it unless `idle`, and any `more`.
+const fear = async (animalFear, at, { plants = [], more = [], idle = false, own = {} } = {}) => {
+	const sim = await simWith(core, device, { ...SETTINGS, animalFear }, [plants, [animal([100, 100], own)], [animal(at, { hue: 230 }), ...more]]);
+	if (!idle) huntedBy(core, device, sim, 40, 70);
 	await run(device, sim, ['grid', 'animals']);
 	return [await readOrgs(core, device, sim), await readU32(device, sim.counters)];
 };
@@ -90,62 +91,45 @@ const offAway = (a) => apart(a, Math.PI);
 const heading = ([x, y]) => Math.atan2(y, x);
 const CALM = [0, 0];
 
-Deno.test('fear: an animal flees a predator that could eat it before it chases food', async () => {
+Deno.test('fear: an animal flees the predator chasing it before it chases food', async () => {
 	const [orgs] = await fear(30, [120, 100], { plants: [plant([110, 100])] });
 	assertEquals(orgs[40].focus, NONE);
 	assert(offAway(heading(orgs[40].flee)) <= core.FLEE_JINK + 1e-4, `${orgs[40].flee}`);
 	assertAlmostEquals(heading(orgs[40].vel), heading(orgs[40].flee), 1e-5);
 });
 
-// 24 animals 60 px apart, each with the predators `around` places by it and no other within its fear distance.
-const herd = async (around) => {
+Deno.test('fear: fleeing animals veer off the line away, each its own way', async () => {
+	// 24 animals 60 px apart, each chased by a predator 20 px east of it and no other within its fear distance.
 	const animals = [];
 	const predators = [];
 	for (let k = 0; k < 24; k++) {
 		const [x, y] = [30 + (k % 6) * 60, 30 + Math.floor(k / 6) * 60];
 		animals.push(animal([x, y]));
-		predators.push(...around(x, y));
+		predators.push(animal([x + 20, y], { hue: 230 }));
 	}
-	const sim = await simWith(core, device, { ...SETTINGS, predatorCap: predators.length, animalFear: 30 }, [[], animals, predators]);
+	const sim = await simWith(core, device, { ...SETTINGS, predatorCap: 24, animalFear: 30 }, [[], animals, predators]);
+	for (let k = 0; k < 24; k++) huntedBy(core, device, sim, 40 + k, 70 + k);
 	await run(device, sim, ['grid', 'animals']);
-	return (await readOrgs(core, device, sim)).slice(40, 64);
-};
-
-Deno.test('fear: fleeing animals veer off the line away, each its own way', async () => {
-	const off = (await herd((x, y) => [animal([x + 20, y], { hue: 230 })])).map((o) => offAway(heading(o.vel)));
+	const off = (await readOrgs(core, device, sim)).slice(40, 64).map((o) => offAway(heading(o.vel)));
 	assert(off.every((a) => a <= core.FLEE_JINK + 1e-4), JSON.stringify(off));
 	assert(Math.max(...off) - Math.min(...off) > core.FLEE_JINK / 2, JSON.stringify(off));
 });
 
-// Predators around an animal at [x, y]: one 10 px east, two 12 px to the south-west.
-const flanked = (x, y) => [
-	animal([x + 10, y], { hue: 230 }),
-	...Array.from({ length: 2 }, () => animal([x - 12 * Math.SQRT1_2, y + 12 * Math.SQRT1_2], { hue: 230 })),
-];
-
-Deno.test('fear: an animal flees the combined push of every predator within its fear distance', async () => {
-	// 24 copies, so a sum that drops farther predators read after the nearest fails.
-	// Weights 2/3 east and 0.6 twice south-west: the push points 102° from fleeing the nearest.
-	const want = Math.atan2(-1.2 * Math.SQRT1_2, -2 / 3 + 1.2 * Math.SQRT1_2);
-	const off = (await herd(flanked)).map((o) => apart(heading(o.flee), want));
-	assert(off.every((a) => a <= core.FLEE_JINK + 1e-4), JSON.stringify(off));
-});
-
-Deno.test('fear: pushes that cancel leave the animal on its own heading, veered', async () => {
-	const [orgs] = await fear(30, [110, 100], { own: { vel: [0, 0.3] }, more: [animal([90, 100], { hue: 230 })] });
-	assert(apart(heading(orgs[40].flee), Math.PI / 2) <= core.FLEE_JINK + 1e-4, `${orgs[40].flee}`);
-});
-
-Deno.test('fear: a predator beyond the fear distance adds nothing to the push', async () => {
-	// One 28 px east, one 36 px east: a push from the farther would turn the animal east.
-	const [orgs] = await fear(30, [128, 100], { more: [animal([136, 100], { hue: 230 })] });
+Deno.test('fear: an animal flees only the predator chasing it', async () => {
+	// Its chaser is 20 px east; an idle predator sits nearer, 10 px west.
+	const [orgs] = await fear(30, [120, 100], { more: [animal([90, 100], { hue: 230 })] });
 	assert(offAway(heading(orgs[40].flee)) <= core.FLEE_JINK + 1e-4, `${orgs[40].flee}`);
 });
 
-Deno.test('fear: a predator beyond the fear distance or the sensing radius, or one that cannot eat it, is ignored', async () => {
+Deno.test('fear: a chaser on the animal itself leaves it on its own heading, veered', async () => {
+	const [orgs] = await fear(30, [100, 100], { own: { vel: [0, 0.3] } });
+	assert(apart(heading(orgs[40].flee), Math.PI / 2) <= core.FLEE_JINK + 1e-4, `${orgs[40].flee}`);
+});
+
+Deno.test('fear: a chaser beyond the fear distance or the sensing radius, or a predator not chasing it, is ignored', async () => {
 	assertEquals((await fear(30, [135, 100]))[0][40].flee, CALM);
 	assertEquals((await fear(100, [140, 100]))[0][40].flee, CALM);
-	assertEquals((await fear(30, [120, 100], { extra: { hue: 260 } }))[0][40].flee, CALM);
+	assertEquals((await fear(30, [120, 100], { idle: true }))[0][40].flee, CALM);
 	assertEquals((await fear(0, [120, 100]))[0][40].flee, CALM);
 });
 
@@ -154,6 +138,7 @@ const partnered = async (partnerAt, extra = {}, predators = []) => {
 	const fed = animal([100, 100], { energy: 250 });
 	const partner = animal(partnerAt, { age: 5, sex: MALE, ...extra });
 	const sim = await simWith(core, device, SETTINGS, [[], [fed, partner], predators]);
+	if (predators.length) huntedBy(core, device, sim, 40, 70);
 	await run(device, sim, ['grid', 'animals']);
 	return (await readOrgs(core, device, sim))[40];
 };
@@ -171,6 +156,7 @@ const FED = { size: 4, energy: 250 };
 const pace = async (animals, predators = [], own = {}, settings = {}) => {
 	const fed = animal([100, 100], { ...FED, ...own });
 	const sim = await simWith(core, device, { ...SETTINGS, animalFear: 30, ...settings }, [[], [fed, ...animals], predators]);
+	if (predators.length) huntedBy(core, device, sim, 40, 70);
 	await run(device, sim, ['grid', 'animals']);
 	return (await readOrgs(core, device, sim))[40];
 };
@@ -537,22 +523,22 @@ const claimed = async (first, second, frames = 2) => {
 // Energy 250 of 260 leaves a deficit under the bite: fed. A fed male still seeks food.
 const FED_MALE = { energy: 250, sex: MALE };
 
-Deno.test('claim: a hungry hunter\'s prey is passed over by other hungry hunters', async () => {
+Deno.test('claim: a hunter\'s prey is passed over by other hunters', async () => {
 	assertEquals(await claimed({}, {}), [0, 1]);
 });
 
-Deno.test('claim: predators claim no prey, so two hungry predators can chase one animal', async () => {
+Deno.test('claim: predators claim their prey too', async () => {
 	// The near animal is nearer to both predators; the first retargets a frame before the second.
 	const prey = [animal([110, 100], { age: 5 }), animal([130, 100], { age: 5 })];
 	const hunters = [animal([100, 100], { hue: 230 }), animal([100, 104], { hue: 230, age: 18 })];
 	const sim = await simWith(core, device, SETTINGS, [[], prey, hunters]);
 	await run(device, sim, ['grid', 'predators', 'commit'], 2);
-	assertEquals((await readOrgs(core, device, sim)).slice(70, 72).map((o) => o.focus), [40, 40]);
+	assertEquals((await readOrgs(core, device, sim)).slice(70, 72).map((o) => o.focus), [40, 41]);
 });
 
-Deno.test('claim: a fed hunter neither claims its prey nor is turned away from a claimed one', async () => {
-	assertEquals(await claimed(FED_MALE, {}), [0, 0]);
-	assertEquals(await claimed({}, FED_MALE), [0, 0]);
+Deno.test('claim: a fed hunter\'s target is its claim too', async () => {
+	assertEquals(await claimed(FED_MALE, {}), [0, 1]);
+	assertEquals(await claimed({}, FED_MALE), [0, 1]);
 });
 
 Deno.test('claim: a claim lapses when its hunter dies', async () => {
@@ -566,16 +552,15 @@ Deno.test('claim: of two hungry hunters claiming one prey in one frame, one wins
 	assertEquals((await readOrgs(core, device, sim)).slice(40, 42).map((o) => o.focus).sort(), [0, NONE]);
 });
 
-Deno.test('claim: each commit clears a claim whose hunter is fed or after other prey, and keeps one still hunted hungry', async () => {
+Deno.test('claim: each commit clears a claim whose hunter is after other prey, and keeps the targets', async () => {
 	// Plants 0–2, claimed by animals 40–42; a claim word holds its hunter's slot + 1.
 	const plants = [0, 1, 2].map((k) => plant([50 + 40 * k, 50]));
-	const hunters = [animal([50, 60], { focus: 0 }), animal([90, 60], { focus: 1, ...FED_MALE }), animal([130, 60], { focus: 0 })];
+	const hunters = [animal([50, 60], { focus: 0 }), animal([90, 60], { focus: 1 }), animal([130, 60], { focus: 0 })];
 	const sim = await simWith(core, device, SETTINGS, [plants, hunters, []]);
-	const word = (j) => (j * core.LOCK_WORDS + core.LOCK.hunted) * 4;
-	for (const j of [0, 1, 2]) device.queue.writeBuffer(sim.locks, word(j), Uint32Array.of(40 + j + 1));
+	for (const j of [0, 1, 2]) huntedBy(core, device, sim, j, 40 + j);
 	await run(device, sim, ['commit']);
 	const locks = await readU32(device, sim.locks);
-	assertEquals([0, 1, 2].map((j) => locks[word(j) / 4]), [41, 0, 0]);
+	assertEquals([0, 1, 2].map((j) => locks[huntedWord(core, j)]), [41, 42, 0]);
 });
 
 Deno.test('chase: a meal starts the chase count afresh', async () => {
@@ -681,37 +666,41 @@ Deno.test('commit: alive equals capacity minus free after a long run', async () 
 	}
 });
 
+// Partner searches claim nothing, so they show what a search examines. A fed female seeks a male.
+const SEEKER = { energy: 250 };
+const UNSUITED = { sex: MALE, hue: 300, age: 5 };
+
 Deno.test('budget: each candidate in reach is equally likely to be examined, whichever cell holds it', async () => {
-	// 100 fed males, which seek food but claim none, share a spot; their home cell holds 200 inedible plants,
-	// and one edible plant waits one cell east, 30 px away.
+	// 100 fed females share a spot; their home cell holds 200 males of another hue,
+	// and one suitable male waits one cell east, 30 px away. With the females, 301 candidates.
 	const finders = async (searchBudget) => {
-		const plants = Array.from({ length: 200 }, (_, k) => plant([100 + (k % 20) * 0.5, 100 + Math.floor(k / 20) * 0.5], { hue: 300 }));
-		plants.push(plant([135, 100]));
-		const animals = Array.from({ length: 100 }, () => animal([105, 100], FED_MALE));
-		const sim = await simWith(core, device, { ...SETTINGS, plantCap: 300, animalCap: 100, searchBudget }, [plants, animals, []]);
+		const crowd = Array.from({ length: 200 }, (_, k) => animal([100 + (k % 20) * 0.5, 100 + Math.floor(k / 20) * 0.5], UNSUITED));
+		const seekers = Array.from({ length: 100 }, () => animal([105, 100], SEEKER));
+		const male = animal([135, 100], { sex: MALE, age: 5 });
+		const sim = await simWith(core, device, { ...SETTINGS, animalCap: 301, searchBudget }, [[], [...seekers, ...crowd, male], []]);
 		await run(device, sim, ['grid', 'animals']);
-		return (await readOrgs(core, device, sim)).slice(300, 400).filter((o) => o.focus === 200).length;
+		return (await readOrgs(core, device, sim)).slice(40, 140).filter((o) => o.focus === 340).length;
 	};
-	// A budget of 41 examines 41 of 201 candidates: about one animal in five finds it.
+	// A budget of 41 examines 41 of 301 candidates: about one female in seven finds him.
 	const some = await finders(41);
-	assert(some >= 8 && some <= 35, `${some} of 100`);
+	assert(some >= 5 && some <= 28, `${some} of 100`);
 	assert(await finders(1) <= 3);
-	assertEquals(await finders(260), 100);
+	assertEquals(await finders(320), 100);
 });
 
 Deno.test('budget: a crowd out of reach does not change what searchers either side of a cell edge see', async () => {
-	// Cells are 37 px wide; the edge at x = 111 parts the two groups by 1 px.
-	// 300 inedible plants crowd the cell at 37–74, inside only the west group's 3×3 block;
-	// a budget of 50 lets a search read all 301, so the read cap does not bind. Fed males claim nothing.
-	const crowd = Array.from({ length: 300 }, (_, k) => plant([40 + (k % 20) * 0.5, 90 + Math.floor(k / 20) * 0.5], { hue: 300 }));
-	const food = plant([111, 125]);
-	const west = Array.from({ length: 100 }, () => animal([110.5, 100], FED_MALE));
-	const east = Array.from({ length: 100 }, () => animal([111.5, 100], FED_MALE));
-	const sim = await simWith(core, device, { ...SETTINGS, plantCap: 301, animalCap: 200, searchBudget: 50 }, [[...crowd, food], [...west, ...east], []]);
+	// Cells are 37 px wide; the edge at x = 111 parts two groups of 20 fed females by 1 px.
+	// 300 unsuited males crowd the cell at 37–74, inside only the west group's 3×3 block, where they
+	// weigh almost nothing; a budget of 50 then examines every candidate, and reads all 341 in the block.
+	const crowd = Array.from({ length: 300 }, (_, k) => animal([40 + (k % 20) * 0.5, 90 + Math.floor(k / 20) * 0.5], UNSUITED));
+	const west = Array.from({ length: 20 }, () => animal([110.5, 100], SEEKER));
+	const east = Array.from({ length: 20 }, () => animal([111.5, 100], SEEKER));
+	const male = animal([111, 125], { sex: MALE, age: 5 });
+	const sim = await simWith(core, device, { ...SETTINGS, animalCap: 341, searchBudget: 50 }, [[], [...west, ...east, ...crowd, male], []]);
 	await run(device, sim, ['grid', 'animals']);
 	const orgs = await readOrgs(core, device, sim);
-	const found = (from) => orgs.slice(from, from + 100).filter((o) => o.focus === 300).length;
-	assertEquals([found(301), found(401)], [100, 100]);
+	const found = (from) => orgs.slice(from, from + 20).filter((o) => o.focus === 380).length;
+	assertEquals([found(40), found(60)], [20, 20]);
 });
 
 Deno.test('budget: searchers in one crowded cell sample different candidates', async () => {

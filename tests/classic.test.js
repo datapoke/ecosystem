@@ -1,5 +1,5 @@
 import { assert, assertAlmostEquals, assertEquals } from 'jsr:@std/assert@1';
-import { gpu, loadCore, readOrgs, run, simWith } from './harness.js';
+import { huntedBy, gpu, loadCore, readOrgs, run, simWith } from './harness.js';
 
 const core = await loadCore();
 const device = await gpu();
@@ -49,6 +49,7 @@ Deno.test('classic mate: young start with the fixed starting energy, whatever th
 const pace = async (animals, predators = []) => {
 	const fed = animal([100, 100], { energy: 250, vel: moving(2) });
 	const sim = await simWith(core, device, { ...SETTINGS, animalFear: 30, ...SNAP }, [[], [fed, ...animals], predators]);
+	if (predators.length) huntedBy(core, device, sim, 40, 70);
 	await run(device, sim, ['grid', 'animals']);
 	return (await readOrgs(core, device, sim))[40];
 };

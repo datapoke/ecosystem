@@ -54,6 +54,17 @@ export async function simWith(core, device, overrides, population, world = [370,
 	return sim;
 }
 
+/** The index, in u32s, of the locks word naming the hunter that claims slot `prey`. */
+export const huntedWord = (core, prey) => prey * core.LOCK_WORDS + core.LOCK.hunted;
+
+/**
+ * Mark slot `prey` as claimed by `hunter`, as a hunter's search does.
+ * The hunter's focus is left as it is, so a commit pass clears a claim it does not target.
+ */
+export function huntedBy(core, device, sim, prey, hunter) {
+	device.queue.writeBuffer(sim.locks, huntedWord(core, prey) * 4, Uint32Array.of(hunter + 1));
+}
+
 export async function run(device, sim, passes, frames = 1) {
 	for (let f = 0; f < frames; f++) {
 		const encoder = device.createCommandEncoder();
