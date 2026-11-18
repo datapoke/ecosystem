@@ -7,6 +7,7 @@
 
 - **Drag is implicit** (`v ← (v + f / m) / (1 + c / m)`), and the steering force is `m (v* − v) + c v*` to match. Explicit drag diverges once drag ÷ mass passes 2, which a size-0.1 consumer reaches.
 - **Default drag is 0.3**, with thrust 0.126 / 0.15 and work cost 0.94 / 0.6, so a size-1 animal at half energy reaches 95% of top speed within 19 frames.
+- **Default predator thrust is 0.2** (top speed 0.67 against the animals' 0.42), Chris, 2026-11-18. At 0.15, with no speed roll, a predator closed on fleeing prey at 0.16 px a frame, gave up at its 120-frame chase limit, and the predators died out.
 - **The closing speed is also capped at the distance,** so a light, strong hunter never steps past its target in one frame.
 - **Work uses the mean of the speeds before and after the step,** so a stop made in one frame still costs energy.
 - **A hunter eats within 1 px of where its target is heading** (its position plus its velocity), the point it steers at.

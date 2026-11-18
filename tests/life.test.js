@@ -203,6 +203,14 @@ Deno.test('speed: a well-fed roamer dawdles at a quarter of its max energy over 
 	assertAlmostEquals(Math.hypot(...roamer.vel), top * 0.25 * 16.25 / 15, 1e-6);
 });
 
+Deno.test('speed: a roaming predator moves at its roaming share of top speed', async () => {
+	// Size 1 and hungry, so it does not dawdle; drag 5 leaves the step unclamped, so one frame from rest reaches it.
+	const roamer = animal([100, 100], { size: 1, max_size: 1, hue: 230, energy: 2 });
+	const sim = await simWith(core, device, { ...SETTINGS, predatorDrag: 5, predatorRoamShare: 0.4 }, [[], [], [roamer]]);
+	await run(device, sim, ['grid', 'predators']);
+	assertAlmostEquals(Math.hypot(...(await readOrgs(core, device, sim))[70].vel), 0.4 * SETTINGS.predatorThrust / 5, 1e-6);
+});
+
 Deno.test('energy: braking costs work too', async () => {
 	// A fed female moving east at 0.3 beside a still male wants his velocity, zero, and brakes at full thrust.
 	const him = animal([100 + core.KEEP - 1, 100], { age: 5, sex: MALE });
@@ -456,6 +464,16 @@ Deno.test('momentum: a consumer at the minimum size stays finite and under top s
 		const o = (await readOrgs(core, device, sim))[40];
 		assert(o.vel.every(Number.isFinite) && Math.hypot(...o.vel) <= TOP + 1e-4, `frame ${frame}: ${o.vel}`);
 	}
+});
+
+Deno.test('defaults: a hungry predator runs down an animal fleeing from 20 px within its chase limit', async () => {
+	const d = core.defaults();
+	const small = { size: 1, max_size: 1 };
+	const sim = await simWith(core, device, { plantCap: 4, animalCap: 4, predatorCap: 4 }, [
+		[], [animal([100, 100], { ...small, energy: 100 })], [animal([80, 100], { ...small, hue: 120 + d.foodHueOffset, energy: 300 })],
+	]);
+	await run(device, sim, core.PASSES, d.predatorChase);
+	assertEquals((await readOrgs(core, device, sim))[sim.rows[1].base].alive, 0);
 });
 
 Deno.test('defaults: a size-1 animal at half energy reaches 95% of top speed in one interval and spends about 0.1 a frame there', async () => {

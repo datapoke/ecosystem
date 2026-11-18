@@ -14,7 +14,7 @@ const unlocking = (unlocked, extra = {}) => ({ ...core.defaults(), unlocked, ...
 
 Deno.test('genes: every setting but the breed flag; every plant, animal and predator setting but size mutation starts unlocked', () => {
 	assertEquals(ALL, core.SETTINGS.map((s) => s.id).filter((id) => id !== 'breed'));
-	const suffixes = ['MaxAge', 'Capacity', 'StartShare', 'BiteShare', 'ReproShare', 'FullMass', 'Thrust', 'Drag', 'WorkCost', 'RestCost', 'HueMutation', 'HueTolerance', 'DietHue', 'DietSize', 'Range'];
+	const suffixes = ['MaxAge', 'Capacity', 'StartShare', 'BiteShare', 'ReproShare', 'FullMass', 'Thrust', 'Drag', 'RoamShare', 'WorkCost', 'RestCost', 'HueMutation', 'HueTolerance', 'DietHue', 'DietSize', 'Range'];
 	const plants = ['MaxAge', 'AgeJitter', 'Growth', 'MateSize', 'Spread', 'Scatter', 'HueMutation', 'HueTolerance', 'SizeTolerance'].map((s) => 'plant' + s);
 	const expected = [...plants, ...CONSUMERS.flatMap((p) => suffixes.map((s) => p + s)), 'animalFear', 'predatorChase'];
 	assertEquals(core.defaults().unlocked, expected);

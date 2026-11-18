@@ -125,7 +125,7 @@ export const SPECIES = layout('Species', [
 	['bite_share', 'f32'], ['capacity', 'f32'], ['repro_share', 'f32'], ['thrust', 'f32'],
 	['hue_mut', 'f32'], ['mate_hue', 'f32'], ['diet_hue', 'f32'], ['size_mut', 'f32'],
 	['mate_size', 'f32'], ['diet_size', 'f32'], ['mate_age', 'f32'], ['fear', 'f32'],
-	['range', 'f32'], ['chase', 'f32'], ['drag', 'f32'], ['rest_cost', 'f32'], ['full_mass', 'f32'],
+	['range', 'f32'], ['chase', 'f32'], ['drag', 'f32'], ['rest_cost', 'f32'], ['full_mass', 'f32'], ['roam_share', 'f32'],
 ], 16);
 
 export const PARAMS = layout('Params', [
@@ -192,8 +192,9 @@ const CONSUMER = [
 	{ suffix: 'BiteShare', label: 'Bite (share of max energy)', def: [0.28, 0.34], min: 0.01, max: 1, step: 0.01, breed: [[0.05, 0.6], [0.05, 0.6]] },
 	{ suffix: 'ReproShare', label: 'Reproduction threshold (share)', def: [0.54, 0.47], min: 0.01, max: 1, step: 0.01, breed: [[0.2, 0.95], [0.2, 0.95]] },
 	{ suffix: 'FullMass', label: 'Full mass (× lean)', def: [2, 2], min: 1, step: 0.1, breed: [[1, 4], [1, 4]] },
-	{ suffix: 'Thrust', label: 'Thrust', def: [0.126, 0.15], min: 0, step: 0.001, breed: [[0.02, 0.5], [0.02, 0.5]] },
+	{ suffix: 'Thrust', label: 'Thrust', def: [0.126, 0.2], min: 0, step: 0.001, breed: [[0.02, 0.5], [0.02, 0.5]] },
 	{ suffix: 'Drag', label: 'Drag', def: [0.3, 0.3], min: 0.01, step: 0.01, breed: [[0.05, 1], [0.05, 1]] },
+	{ suffix: 'RoamShare', label: 'Roaming speed (share of top)', def: [1, 0.5], min: 0, max: 1, step: 0.01, breed: [[0.2, 1], [0.2, 1]] },
 	{ suffix: 'WorkCost', label: 'Energy per unit of work', def: [0.94, 0.6], min: 0, step: 0.01, breed: [[0.1, 5], [0.1, 5]] },
 	{ suffix: 'RestCost', label: 'Resting cost (per mass)', def: [0.033, 0.03], min: 0, step: 0.001, breed: [[0.005, 0.2], [0.005, 0.2]] },
 	{ suffix: 'HueMutation', label: 'Hue mutation (°)', def: [13, 3.9], min: 0, breed: [[3, 30], [3, 30]] },
@@ -1075,7 +1076,7 @@ fn main(@builtin(global_invocation_id) g: vec3u) {
       let k = o.energy / full_energy / 4.0;
       h -= sp.turn_sign * k * k;
     }
-    want = speed * vec2f(cos(h), sin(h));
+    want = speed * sp.roam_share * vec2f(cos(h), sin(h));
   }
   var vel = o.vel;
   let force = steer(&vel, want, m, thrust, sp.drag);
@@ -1233,7 +1234,7 @@ export function speciesRows(v) {
 		base: base[s], cap: caps[s], range: foodRange(v, p, preyFear), ...own,
 		max_age: v[`${p}MaxAge`], start_share: v[`${p}StartShare`], full_mass: v[`${p}FullMass`],
 		bite_share: v[`${p}BiteShare`], capacity: v[`${p}Capacity`], repro_share: v[`${p}ReproShare`],
-		thrust: v[`${p}Thrust`], drag: v[`${p}Drag`], work_cost: v[`${p}WorkCost`], rest_cost: v[`${p}RestCost`],
+		thrust: v[`${p}Thrust`], drag: v[`${p}Drag`], roam_share: v[`${p}RoamShare`], work_cost: v[`${p}WorkCost`], rest_cost: v[`${p}RestCost`],
 		hue_mut: v[`${p}HueMutation`], mate_hue: v[`${p}HueTolerance`], diet_hue: v[`${p}DietHue`],
 		size_mut: v[`${p}SizeMutation`], mate_size: v[`${p}SizeMutation`], diet_size: v[`${p}DietSize`],
 	});
