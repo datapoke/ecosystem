@@ -1,5 +1,5 @@
 import { assert, assertAlmostEquals, assertEquals } from 'jsr:@std/assert@1';
-import { gpu, loadCore, readTexture, run, simWith } from './harness.js';
+import { gpu, loadCore, readOrgs, readTexture, run, simWith } from './harness.js';
 
 const core = await loadCore();
 const device = await gpu();
@@ -45,6 +45,18 @@ Deno.test('paint: a live animal leaves colour; a hidden plant leaves none until 
 	assertEquals(lit(at(60, 60)), 0);
 	at = await drawOnce(sim, { showPlants: true, blend: 'normal', colour: 'solid' });
 	assert(lit(at(60, 60)) > 0, 'plant not painted');
+});
+
+Deno.test('paint: the hue shift turns every painted colour, and no stored hue', async () => {
+	// A red animal (hue 0) paints red; shifted by 120°, it paints green.
+	const animal = { pos: [10, 10], prev: [10, 10], size: 3, max_size: 3, hue: 0, energy: 40, max_age: 1e6 };
+	const sim = await simWith(core, device, { plantCap: 4, animalCap: 2, predatorCap: 2, radius: 13 }, [[], [animal], []], [40, 40]);
+	await run(device, sim, ['grid']);
+	const [r0, g0] = (await drawOnce(sim, { colour: 'solid', blend: 'normal' }))(20, 20);
+	assert(r0 > g0, `unshifted ${r0}, ${g0}`);
+	const [r1, g1] = (await drawOnce(sim, { colour: 'solid', blend: 'normal', hueShift: 120 }))(20, 20);
+	assert(g1 > r1, `shifted ${r1}, ${g1}`);
+	assertEquals((await readOrgs(core, device, sim))[sim.rows[1].base].hue, 0);
 });
 
 Deno.test('marks: a kill flashes only when kill marks are on', async () => {

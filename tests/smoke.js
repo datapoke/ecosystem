@@ -79,13 +79,15 @@ try {
 	const cycles = await count('Cycles');
 	await set('foodHueOffset', 180);
 	await sleep(300);
-	check(await value('foodHueOffset') === '180' && await count('Cycles') < cycles, 'choosing food hue offset 180 restarts the run');
+	check(await value('foodHueOffset') === '180' && await count('Cycles') >= cycles, 'choosing food hue offset 180 keeps the run going');
+	await set('hueShift', 90);
+	check(await page(`document.getElementById('hueShift').type`) === 'range' && await value('hueShift') === '90', 'the hue shift is a dial');
 	await sleep(4000);
 	check(await count('Animals') > 0, `animals still eat at food hue offset 180: ${JSON.stringify(await readout())}`);
 	await set('roam', 'spiral');
 	check(await value('roam') === 'spiral', 'roaming switches to spiral');
 	// Each model keeps its own settings, run and breeding.
-	const shown = (id) => page(`!document.getElementById('${id}').closest('label').hidden`);
+	const shown = (id) => page(`document.getElementById('${id}').checkVisibility()`);
 	check(await shown('animalThrust') && !(await shown('animalSpeed')), 'e=m*a shows its own settings and hides classic\'s');
 	await set('radius', 77);
 	await set('model', 'classic');
@@ -111,7 +113,7 @@ try {
 	check(await value('foodHueOffset') === '120' && await value('roam') === 'wander', 'reset restores food hue offset 120 and wander roaming');
 	const numbers = () => page(`Object.fromEntries([...document.querySelectorAll('#settings input[type=number]')].map((i) => [i.id, Number(i.value)]))`);
 	const locked = (id) => page(`document.getElementById('${id}Lock').ariaPressed === 'true'`);
-	check(await locked('radius') && await locked('plantSizeMutation') && !(await locked('animalBiteShare')) && !(await locked('plantSpread'))
+	check(await locked('radius') && await locked('startSize') && !(await locked('animalBiteShare')) && !(await locked('plantSpread'))
 		&& !(await page(`!!document.getElementById('breedLock')`)),
 		'bred and new plant settings start unlocked, the rest locked, and the breed flag has no lock');
 	await page(`document.getElementById('animalMaxAgeLock').click()`);

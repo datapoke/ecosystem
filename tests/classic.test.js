@@ -132,7 +132,7 @@ Deno.test('model: e=m*a by default; switching restarts the run; each model shows
 	const own = (model) => core.SETTINGS.filter((s) => s.model === model).map((s) => s.id.replace(/^(animal|predator)/, '')).sort();
 	const twice = (xs) => xs.flatMap((x) => [x, x]).sort();
 	assertEquals(own('classic'), twice(['Bite', 'MaxEnergy', 'MoveEnergy', 'Repro', 'Speed', 'StartEnergy', 'TurnRadius']));
-	assertEquals(own('e=m*a'), twice(['BiteShare', 'Capacity', 'Drag', 'FullMass', 'ReproShare', 'RestCost', 'RoamShare', 'StartShare', 'Thrust', 'WorkCost']));
+	assertEquals(own('e=m*a'), [...twice(['BiteShare', 'Capacity', 'Drag', 'FullMass', 'ReproShare', 'RestCost', 'RoamShare', 'StartShare', 'Thrust', 'WorkCost']), 'speedCap'].sort());
 	const speed = core.SETTINGS.find((s) => s.id === 'animalSpeed');
 	const radius = core.SETTINGS.find((s) => s.id === 'radius');
 	assertEquals([core.inModel(speed, 'classic'), core.inModel(speed, 'e=m*a')], [true, false]);

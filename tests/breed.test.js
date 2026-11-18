@@ -8,7 +8,7 @@ const CONSUMERS = ['animal', 'predator'];
 // Start + bite < repro, in the running model's energy settings; classic also keeps repro < max energy.
 const invariant = (v) => CONSUMERS.every((p) => v.model === 'classic'
 	? v[`${p}StartEnergy`] + v[`${p}Bite`] < v[`${p}Repro`] && v[`${p}Repro`] < v[`${p}MaxEnergy`]
-	: v[`${p}StartShare`] + v[`${p}BiteShare`] < v[`${p}ReproShare`]);
+	: v[`${p}StartShare`] + v[`${p}BiteShare`] < v[`${p}ReproShare`] && v[`${p}Thrust`] <= v[`${p}Drag`] * v.speedCap / core.PAGE_SCREEN_FACTOR + 1e-9);
 const NUMERIC = core.GENES.filter((g) => g.breed);
 const ALL = core.GENES.map((g) => g.id);
 // Every gene of the running model within its breeding bounds.
@@ -16,18 +16,20 @@ const inBounds = (v) => NUMERIC.filter((g) => core.inModel(g, v.model ?? core.de
 	.every(({ id, breed: [lo, hi] }) => v[id] >= lo && v[id] <= hi);
 const unlocking = (unlocked, extra = {}) => ({ ...core.defaults(), unlocked, ...extra });
 
-Deno.test('genes: every setting but the breed flag; every plant, animal and predator setting but size mutation starts unlocked', () => {
+Deno.test('genes: every setting but the breed flag; every plant, animal and predator setting starts unlocked', () => {
 	assertEquals(ALL, core.SETTINGS.map((s) => s.id).filter((id) => id !== 'breed'));
 	const suffixes = ['MaxAge', 'MoveEnergy', 'StartEnergy', 'Bite', 'MaxEnergy', 'Repro', 'Speed', 'TurnRadius',
-		'Capacity', 'StartShare', 'BiteShare', 'ReproShare', 'RoamShare', 'WorkCost', 'RestCost', 'HueMutation', 'HueTolerance', 'DietHue', 'DietSize', 'Range'];
-	const plants = ['MaxAge', 'AgeJitter', 'Growth', 'MateSize', 'Spread', 'Scatter', 'HueMutation', 'HueTolerance', 'SizeTolerance'].map((s) => 'plant' + s);
+		'Capacity', 'StartShare', 'BiteShare', 'ReproShare', 'FullMass', 'Thrust', 'Drag', 'RoamShare', 'WorkCost', 'RestCost',
+		'HueMutation', 'HueTolerance', 'DietHue', 'SizeMutation', 'DietSize', 'Range'];
+	const plants = ['MaxAge', 'AgeJitter', 'Growth', 'MateSize', 'Spread', 'Scatter', 'HueMutation', 'HueTolerance', 'SizeMutation', 'SizeTolerance']
+		.map((s) => 'plant' + s);
 	const expected = [...plants, ...CONSUMERS.flatMap((p) => suffixes.map((s) => p + s)), 'animalFear', 'predatorChase'];
 	assertEquals(core.defaults().unlocked, expected);
 	// Breeding reads only the running model's genes.
 	const classic = ['MoveEnergy', 'StartEnergy', 'Bite', 'MaxEnergy', 'Repro', 'Speed', 'TurnRadius'];
 	const notIn = (own) => (id) => !CONSUMERS.some((p) => own.some((s) => id === p + s));
 	assertEquals(Object.keys(core.genome({ ...core.defaults(), radius: 41 })), expected.filter(notIn(classic)));
-	const momentum = ['Capacity', 'StartShare', 'BiteShare', 'ReproShare', 'RoamShare', 'WorkCost', 'RestCost'];
+	const momentum = ['Capacity', 'StartShare', 'BiteShare', 'ReproShare', 'FullMass', 'Thrust', 'Drag', 'RoamShare', 'WorkCost', 'RestCost'];
 	assertEquals(Object.keys(core.genome({ ...core.defaults(), model: 'classic' })), expected.filter(notIn(momentum)));
 	assertEquals(Object.keys(core.genome(unlocking(['radius', 'stroke']))), ['radius', 'stroke']);
 });
@@ -44,12 +46,12 @@ Deno.test('genes: every number has breeding bounds inside its own limits, holdin
 Deno.test('repair: out-of-range genes come back in bounds with start + bite < repro, a share within its breeding bound', () => {
 	const v = core.repair({
 		...core.defaults(), animalStartShare: 0.4, animalBiteShare: 0.5, animalReproShare: 0.6,
-		animalRestCost: 0.001, predatorRestCost: 0.0712, predatorWorkCost: 9, predatorMaxAge: 12000, predatorReproShare: 1.3, radius: 37,
+		animalRestCost: 0.0001, predatorRestCost: 0.0712, predatorWorkCost: 12, predatorMaxAge: 12000, predatorReproShare: 1.3, radius: 37,
 	});
 	assert(inBounds(v) && invariant(v), JSON.stringify(v));
-	assertEquals(v.animalRestCost, 0.005);
+	assertEquals(v.animalRestCost, 0.001);
 	assertEquals(v.predatorRestCost, 0.071);
-	assertEquals(v.predatorWorkCost, 5);
+	assertEquals(v.predatorWorkCost, 10);
 	assertEquals(v.predatorMaxAge, 10000);
 	assertEquals(v.animalReproShare, 0.91);
 	assertEquals(v.predatorReproShare, 0.95);
@@ -67,9 +69,21 @@ Deno.test('repair: any genome, however wild, satisfies every bound and invariant
 	}
 });
 
+Deno.test('repair: e=m*a top speed stays within the bred cap, thrust giving way before drag', () => {
+	// A cap of 3 px a frame in the page's world, at screen factor 2: thrust ÷ drag ≤ 1.5.
+	assertEquals(core.PAGE_SCREEN_FACTOR, 2);
+	const fast = { animalThrust: 0.8, animalDrag: 0.2, speedCap: 3 };
+	const cut = core.repair(unlocking(['animalThrust', 'animalDrag'], fast));
+	assertEquals([cut.animalThrust, cut.animalDrag], [0.3, 0.2]);
+	const raised = core.repair(unlocking(['animalDrag'], fast));
+	assertEquals([raised.animalThrust, raised.animalDrag], [0.8, 0.534]);
+	assertEquals(core.repair(unlocking([], fast)).animalThrust, 0.8);
+});
+
 Deno.test('repair: a classic max energy raised above a locked threshold stays within its own bound', () => {
-	const v = core.repair(unlocking(['animalMaxEnergy'], { model: 'classic', animalRepro: 600, animalMaxEnergy: 500 }));
-	assert(v.animalMaxEnergy <= 600, `${v.animalMaxEnergy}`);
+	const bound = core.GENES.find((g) => g.id === 'animalMaxEnergy').breed[1];
+	const v = core.repair(unlocking(['animalMaxEnergy'], { model: 'classic', animalRepro: bound, animalMaxEnergy: 500 }));
+	assert(v.animalMaxEnergy <= bound, `${v.animalMaxEnergy}`);
 });
 
 const run = (frames, pinned = 0) => ({ frames, pinned });

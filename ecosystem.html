@@ -4,37 +4,73 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Ecosystem Simulation</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Semi+Condensed:wght@400;500;600&display=swap">
 <style>
+	/* The panel floats over the trails; each species column wears its trail colour. */
+	:root {
+		--ink: #e4e7df; --dim: #8f978c; --rule: rgba(228, 231, 223, 0.14); --field: rgba(228, 231, 223, 0.07);
+		--plant: #9dc46a; --animal: #e9c35b; --predator: #62c4c3;
+	}
 	html, body { margin: 0; height: 100%; background: black; overflow: hidden; }
 	canvas { display: block; width: 100vw; height: 100vh; }
-	#panel { display: none; position: fixed; top: 0; left: 0; max-height: 100vh; overflow-y: auto; box-sizing: border-box;
-		padding: 10px; background: rgba(0, 0, 0, 0.8); color: white; font: 13px system-ui, sans-serif; }
+	#panel { display: none; position: fixed; top: 0; left: 0; box-sizing: border-box; width: min(640px, 100vw); max-height: 100vh;
+		overflow: auto; padding: 14px 16px 18px; color: var(--ink); background: rgba(5, 8, 7, 0.8);
+		-webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); border-right: 1px solid var(--rule);
+		font: 14px/1.35 'Barlow Semi Condensed', system-ui, sans-serif; font-variant-numeric: tabular-nums; }
 	#panel.open { display: block; }
-	#panel fieldset { border: 1px solid #444; margin: 0 0 8px; }
-	#panel label { display: flex; justify-content: space-between; gap: 12px; margin: 3px 0; }
-	#panel label[hidden] { display: none; }
-	#panel input[type=number], #panel select { width: 90px; }
-	#panel .lock { background: none; border: 0; padding: 0 0 0 4px; cursor: pointer; color: white; vertical-align: middle; }
-	#panel .lock svg { display: block; width: 16px; height: 16px; }
+	#panel [hidden] { display: none; }
+	#panel fieldset { border: 0; border-top: 1px solid var(--rule); margin: 0; padding: 10px 0 8px; min-width: 0; }
+	#panel legend { padding: 0 8px 0 0; font-weight: 600; font-size: 15px; }
+	#panel .pairs { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); column-gap: 20px; }
+	#panel label { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin: 2px 0; color: var(--dim); }
+	#panel .control { display: inline-flex; align-items: center; gap: 4px; }
+	#panel input, #panel select, #panel button { font: inherit; color: var(--ink); }
+	#panel input[type=number], #panel input[type=text], #panel select {
+		box-sizing: border-box; padding: 2px 6px; background: var(--field); border: 1px solid transparent;
+		border-bottom-color: var(--rule); border-radius: 3px; }
+	#panel input[type=number] { width: 88px; padding-right: 3px; text-align: right; }
+	#panel input[type=number]::-webkit-inner-spin-button { margin-left: 6px; }
+	#panel input[type=range] { width: 130px; accent-color: var(--ink); }
+	#panel output { min-width: 4ch; text-align: right; color: var(--ink); }
+	#panel select { width: 96px; }
+	#panel select option { color: black; }
+	#panel button { padding: 3px 10px; background: none; border: 1px solid var(--rule); border-radius: 3px; cursor: pointer; }
+	#panel button:hover { border-color: var(--dim); }
+	#panel :focus-visible { outline: 2px solid var(--ink); outline-offset: 1px; }
+	#panel .lock { padding: 0 0 0 3px; border: 0; color: var(--dim); vertical-align: middle; }
+	#panel .lock svg { display: block; width: 15px; height: 15px; }
 	#panel .lock .shackle { transform-origin: 11px 9px; transition: transform 0.15s; }
-	#panel .lock[aria-pressed=true] { opacity: 0.6; }
+	#panel .lock[aria-pressed=false] { color: var(--ink); }
 	#panel .lock[aria-pressed=false] .shackle { transform: rotate(40deg); }
-	#panel .buttons { display: flex; gap: 8px; margin: 0 0 8px; }
-	#panel #presetName { flex: 1; min-width: 0; }
-	#panel #preset { width: auto; }
-	#readout { white-space: pre; color: gray; font: 16px system-ui, sans-serif; margin: 0 0 10px; }
+	#panel .bar { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 10px; }
+	#panel .bar input { flex: 1; min-width: 8em; }
+	#panel .bar select { width: auto; }
+	#panel .table { overflow-x: auto; }
+	#panel table { width: 100%; border-collapse: collapse; }
+	#panel th { padding: 2px 4px 5px; font-weight: 600; text-align: right; color: var(--tint); border-bottom: 2px solid var(--tint); }
+	#panel td { padding: 2px 4px; text-align: right; white-space: nowrap; }
+	#panel td:first-child { text-align: left; color: var(--dim); white-space: normal; }
+	#panel tbody tr:hover td { background: rgba(228, 231, 223, 0.04); }
+	#panel .plant { --tint: var(--plant); }
+	#panel .animal { --tint: var(--animal); }
+	#panel .predator { --tint: var(--predator); }
+	#panel td input:focus-visible { outline-color: var(--tint); border-bottom-color: var(--tint); }
+	#readout { white-space: pre; color: var(--dim); font-size: 15px; margin: 0 0 10px; }
 	#overlay { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
 		gap: 12px; background: black; color: white; font: 15px system-ui, sans-serif; padding: 24px; }
 	#overlay[hidden] { display: none; }
 	#overlay pre { white-space: pre-wrap; max-width: 80ch; }
+	@media (prefers-reduced-motion: reduce) { #panel .lock .shackle { transition: none; } }
 </style>
 </head>
 <body>
 <canvas id="ecosystem"></canvas>
 <div id="panel">
 	<div id="readout"></div>
-	<div class="buttons"><button id="reset" type="button">Reset to defaults</button><button id="restart" type="button">Restart run</button><button id="resetBreeding" type="button">Reset breeding</button></div>
-	<div class="buttons"><select id="preset"></select><input id="presetName" placeholder="Preset name"><button id="presetSave" type="button">Save</button><button id="presetDelete" type="button">Delete</button></div>
+	<div class="bar"><button id="reset" type="button">Reset to defaults</button><button id="restart" type="button">Restart run</button><button id="resetBreeding" type="button">Reset breeding</button></div>
+	<div class="bar"><select id="preset" aria-label="Simulation preset"></select><input id="presetName" type="text" placeholder="Simulation preset name"><button id="presetSave" type="button">Save</button><button id="presetDelete" type="button">Delete</button></div>
 	<form id="settings"></form>
 </div>
 <div id="overlay" hidden><pre></pre><button type="button" hidden onclick="location.reload()">Reload</button></div>
@@ -136,7 +172,7 @@ export const PARAMS = layout('Params', [
 	['grid', 'vec2u'], ['cells', 'u32'], ['total', 'u32'],
 	['radius', 'f32'], ['roam', 'u32'], ['screen_factor', 'f32'],
 	['min_size', 'f32'], ['max_size', 'f32'], ['food_offset', 'f32'], ['budget', 'u32'],
-	['plant_growth', 'f32'], ['plant_mate_size', 'f32'], ['plant_spread', 'f32'], ['plant_scatter', 'f32'], ['model', 'u32'],
+	['plant_growth', 'f32'], ['plant_mate_size', 'f32'], ['plant_spread', 'f32'], ['plant_scatter', 'f32'], ['model', 'u32'], ['rehue', 'f32'],
 	['species', SPECIES, 3],
 ]);
 
@@ -155,6 +191,7 @@ export const DEATH = layout('Death', [
 export const RENDER = layout('Render', [
 	['scale', 'f32'], ['fade', 'f32'], ['speed_width', 'f32'], ['exposure', 'f32'],
 	['stroke', 'u32'], ['colour', 'u32'], ['marks', 'u32'], ['plant_alpha', 'f32'],
+	['hue_shift', 'f32'],
 ]);
 
 // ---------------------------------------------------------------- settings
@@ -203,7 +240,7 @@ const CONSUMER = [
 	{ suffix: 'Capacity', label: 'Capacity per lean mass', def: [500, 750], min: 1, breed: [[100, 1000], [100, 1000]], model: 'e=m*a' },
 	{ suffix: 'StartShare', label: 'Starting energy (share)', def: [0.21, 0.14], min: 0.01, max: 1, step: 0.01, breed: [[0.01, 0.5], [0.01, 0.5]], model: 'e=m*a' },
 	{ suffix: 'BiteShare', label: 'Bite (share of max energy)', def: [0.28, 0.35], min: 0.01, max: 1, step: 0.01, breed: [[0.01, 0.5], [0.01, 0.5]], model: 'e=m*a' },
-	{ suffix: 'ReproShare', label: 'Reproduction threshold (share)', def: [0.56, 0.42], min: 0.01, max: 1, step: 0.01, breed: [[0.05, 0.95], [0.05, 0.95]], model: 'e=m*a' },
+	{ suffix: 'ReproShare', label: 'Reproduction threshold (share)', def: [0.56, 0.5], min: 0.01, max: 1, step: 0.01, breed: [[0.05, 0.95], [0.05, 0.95]], model: 'e=m*a' },
 	{ suffix: 'FullMass', label: 'Full mass (× lean)', def: [10, 5], min: 1, step: 0.1, breed: [[1, 100], [1, 100]], model: 'e=m*a' },
 	{ suffix: 'Thrust', label: 'Thrust', def: [0.075, 0.1], min: 0.01, step: 0.001, breed: [[0.01, 1], [0.01, 1]], model: 'e=m*a' },
 	{ suffix: 'Drag', label: 'Drag', def: [0.125, 0.1], min: 0.01, step: 0.001, breed: [[0.01, 1], [0.01, 1]], model: 'e=m*a' },
@@ -226,19 +263,21 @@ const consumer = ({ prefix, group }, k) => CONSUMER.map(({ suffix, def, breed, .
 }));
 
 /**
- * Every setting, in panel order. `apply` says what a change does:
- * live (next frame, the default), restart (a new run) or resize (new render buffers).
+ * Every setting, in panel order. `apply` says what a change does: live (next frame, the default),
+ * restart (a new run), resize (new render buffers) or rehue (plant and predator hues follow the food offset).
+ * A `dial` shows as a slider.
  * A `step` of 1 makes a setting a whole number. `breed` bounds what breeding may pick,
  * and `unlocked` lets breeding pick it by default.
  */
 export const SETTINGS = [
-	{ id: 'plantCap', group: 'Populations', label: 'Plant capacity', def: 100000, apply: 'restart', min: 4, max: CAPACITY_MAX, step: 1, breed: [5000, 150000] },
-	{ id: 'animalCap', group: 'Populations', label: 'Animal capacity', def: 100000, apply: 'restart', min: 2, max: CAPACITY_MAX, step: 1, breed: [5000, 150000] },
-	{ id: 'predatorCap', group: 'Populations', label: 'Predator capacity', def: 100000, apply: 'restart', min: 2, max: CAPACITY_MAX, step: 1, breed: [5000, 150000] },
+	{ id: 'plantCap', group: 'Populations', label: 'Capacity', def: 100000, apply: 'restart', min: 4, max: CAPACITY_MAX, step: 1, breed: [5000, 150000] },
+	{ id: 'animalCap', group: 'Populations', label: 'Capacity', def: 100000, apply: 'restart', min: 2, max: CAPACITY_MAX, step: 1, breed: [5000, 150000] },
+	{ id: 'predatorCap', group: 'Populations', label: 'Capacity', def: 100000, apply: 'restart', min: 2, max: CAPACITY_MAX, step: 1, breed: [5000, 150000] },
 	{ id: 'radius', group: 'Behaviour', label: 'Sensing radius (px)', def: 128, min: 8, breed: [32, 256] },
 	{ id: 'searchBudget', group: 'Behaviour', label: 'Search budget (candidates)', def: 64, min: 1, step: 1, breed: [16, 256] },
 	{ id: 'roam', group: 'Behaviour', label: 'Without prey', def: 'wander', options: Object.keys(ROAMS) },
 	{ id: 'model', group: 'Behaviour', label: 'Model', def: 'e=m*a', apply: 'restart', options: Object.keys(MODELS) },
+	{ id: 'speedCap', group: 'Behaviour', label: 'Bred top speed cap (px/frame)', def: 2, min: 0.1, step: 0.1, breed: [0.5, 10], model: 'e=m*a' },
 	{ id: 'plantMaxAge', group: 'Plants', label: 'Max age', def: 500, min: 1, breed: [10, 10000], unlocked: true },
 	{ id: 'plantAgeJitter', group: 'Plants', label: 'Age jitter', def: 100, min: 0, breed: [10, 1000], unlocked: true },
 	{ id: 'plantGrowth', group: 'Plants', label: 'Growth (% of size/frame)', def: 3.1, min: 0, step: 0.1, breed: [0.1, 10], unlocked: true },
@@ -255,7 +294,7 @@ export const SETTINGS = [
 	{ id: 'startSize', group: 'Evolution', label: 'Start size', def: 1, apply: 'restart', min: 0.1, step: 0.1, breed: [0.1, 10] },
 	{ id: 'minSize', group: 'Evolution', label: 'Min size', def: 0.1, min: 0.1, step: 0.1, breed: [0.1, 1.1] },
 	{ id: 'maxSize', group: 'Evolution', label: 'Max size', def: 1.1, min: 0.1, step: 0.1, breed: [1.1, 10] },
-	{ id: 'foodHueOffset', group: 'Evolution', label: 'Food hue offset (°)', def: 120, apply: 'restart', options: [120, 180] },
+	{ id: 'foodHueOffset', group: 'Evolution', label: 'Food hue offset (°)', def: 120, apply: 'rehue', options: [120, 180] },
 	{ id: 'breed', group: 'Breeding', label: 'Breed settings', def: false },
 	{ id: 'resolution', group: 'Rendering', label: 'Resolution', def: 1, apply: 'resize', min: 0.1, max: 1, step: 0.1, breed: [0.1, 1] },
 	{ id: 'fade', group: 'Rendering', label: 'Fade', def: 0.05, min: 0, max: 1, step: 0.001, breed: [0.001, 0.1] },
@@ -263,6 +302,7 @@ export const SETTINGS = [
 	{ id: 'speedWidth', group: 'Rendering', label: 'Speed → width', def: 0, min: 0, step: 0.01, breed: [0, 5] },
 	{ id: 'blend', group: 'Rendering', label: 'Blend', def: 'additive', options: ['normal', 'additive'] },
 	{ id: 'colour', group: 'Rendering', label: 'Colour', def: 'hunger', options: Object.keys(COLOURS) },
+	{ id: 'hueShift', group: 'Rendering', label: 'Hue shift (°)', def: 0, min: 0, max: 359, step: 1, breed: [0, 359], dial: true },
 	{ id: 'exposure', group: 'Rendering', label: 'Exposure', def: 1, min: 0, step: 0.1, breed: [0.1, 2] },
 	{ id: 'showPlants', group: 'Rendering', label: 'Show plants', def: true },
 	{ id: 'markKills', group: 'Rendering', label: 'Mark kills', def: false },
@@ -321,6 +361,9 @@ export function genome(values) {
 /** The least a reproduction share keeps above start + bite. */
 const SHARE_GAP = 0.01;
 
+/** The page's world-size factor: its world always has the same area, so this is fixed. */
+export const PAGE_SCREEN_FACTOR = screenFactor(worldSize(1, 1));
+
 /**
  * `values` with every unlocked number in bounds, and start + bite < repro for each
  * consumer as far as the unlocked energy settings allow: below max energy in the classic
@@ -346,17 +389,26 @@ export function repair(values) {
 	};
 	for (const { prefix: p } of CONSUMER_SPECIES) {
 		const [start, bite, repro, max] = ['StartEnergy', 'Bite', 'Repro', 'MaxEnergy'].map((s) => p + s);
-		const maxBound = GENES.find((g) => g.id === max).breed[1];
+		const [maxBound, reproBound] = [max, repro].map((id) => GENES.find((g) => g.id === id).breed[1]);
 		if (free.has(max)) v[max] = Math.min(maxBound, Math.max(v[max], rounded(v[start] + v[bite] + 20), free.has(repro) ? 0 : v[repro] + 1));
-		// A locked threshold leaves the meal to give way.
-		giveWay(start, bite, free.has(repro) ? v[max] - 2 : v[repro] - 1);
-		if (free.has(repro)) v[repro] = Math.min(v[max] - 1, Math.max(rounded(v[start] + v[bite] + 1), v[repro]));
+		// A locked threshold, or one at its bound, leaves the meal to give way.
+		giveWay(start, bite, free.has(repro) ? Math.min(v[max] - 2, reproBound - 1) : v[repro] - 1);
+		if (free.has(repro)) v[repro] = Math.min(v[max] - 1, reproBound, Math.max(rounded(v[start] + v[bite] + 1), v[repro]));
 
 		const [startShare, biteShare, reproShare] = ['StartShare', 'BiteShare', 'ReproShare'].map((s) => p + s);
 		const ceiling = GENES.find((g) => g.id === reproShare).breed[1];
 		giveWay(startShare, biteShare, (free.has(reproShare) ? ceiling : v[reproShare]) - SHARE_GAP);
 		const shares = rounded(v[startShare] + v[biteShare] + SHARE_GAP);
 		if (free.has(reproShare)) v[reproShare] = Math.min(ceiling, Math.max(shares, v[reproShare]));
+
+		// Faster than the cap: thrust gives way first, then drag rises, within its bound.
+		const [thrust, drag] = ['Thrust', 'Drag'].map((s) => GENES.find((g) => g.id === p + s));
+		const top = v.speedCap / PAGE_SCREEN_FACTOR;
+		if (v[thrust.id] <= v[drag.id] * top) continue;
+		const down = rounded(Math.floor(v[drag.id] * top / thrust.step) * thrust.step, thrust.step);
+		if (free.has(thrust.id)) v[thrust.id] = Math.max(thrust.breed[0], down);
+		const up = rounded(Math.ceil(v[thrust.id] / top / drag.step) * drag.step, drag.step);
+		if (v[thrust.id] > v[drag.id] * top && free.has(drag.id)) v[drag.id] = Math.min(drag.breed[1], up);
 	}
 	return v;
 }
@@ -515,17 +567,44 @@ export const PRESETS = {
 	'Default': {},
 };
 
-/** The settings preset `name` stands for, keeping the running model, breed flag and locks. */
-export function presetValues(name, saved, current) {
-	const { model, breed, unlocked } = current;
-	return { ...defaults(), ...known((Object.hasOwn(PRESETS, name) ? PRESETS : saved)[name]), model, breed, unlocked };
+const LOOK_IDS = SETTINGS.filter((s) => s.group === 'Rendering').map((s) => s.id);
+
+/** The settings each kind of preset covers: the look, or the simulation without its model and breed flag. */
+export const PRESET_IDS = {
+	simulation: SETTINGS.map((s) => s.id).filter((id) => !LOOK_IDS.includes(id) && id !== 'model' && id !== 'breed'),
+	look: LOOK_IDS,
+};
+
+/** Where the look presets are kept: the look belongs to neither model. */
+const LOOKS_KEY = 'ecosystem.looks';
+
+const pick = (values, ids) => Object.fromEntries(ids.filter((id) => id in values).map((id) => [id, values[id]]));
+
+/** `current` with preset `name` applied to the settings `ids`, each one it lacks at its default. */
+export function presetValues(name, saved, current, ids) {
+	const preset = known((Object.hasOwn(PRESETS, name) ? PRESETS : saved)[name]);
+	return { ...current, ...pick(defaults(), ids), ...pick(preset, ids) };
 }
 
-/** `saved` with `values` stored as `name`, or null for a blank or built-in name. */
-export function savePreset(saved, name, values) {
+/** `saved` with the settings `ids` of `values` stored as `name`, or null for a blank or built-in name. */
+export function savePreset(saved, name, values, ids) {
 	if (!name || Object.hasOwn(PRESETS, name)) return null;
-	const { breed: _breed, unlocked: _unlocked, ...kept } = values;
-	return { ...saved, [name]: kept };
+	return { ...saved, [name]: pick(values, ids) };
+}
+
+const SPECIES_GROUPS = ['Populations', 'Plants', 'Animals', 'Predators'];
+
+/** The species settings as table rows: one per setting the species share, with a cell for each that has it. */
+export function speciesTable() {
+	const rows = new Map();
+	for (const s of SETTINGS.filter((s) => SPECIES_GROUPS.includes(s.group))) {
+		const [, species, key] = s.id.match(/^(plant|animal|predator)(.+)$/);
+		if (!rows.has(key)) rows.set(key, { key, label: s.label, cells: {} });
+		rows.get(key).cells[species] = s;
+	}
+	// Most shared first, then the rows both models have; a stable sort keeps panel order.
+	const rank = (row) => Object.keys(row.cells).length * 2 - Object.values(row.cells).some((s) => s.model);
+	return [...rows.values()].sort((a, b) => rank(b) - rank(a));
 }
 
 /** `saved` without `name`, or null when `name` is built in or not saved. */
@@ -647,6 +726,20 @@ fn main(@builtin(global_invocation_id) g: vec3u) {
     orgs[g.x].pos = p;
     orgs[g.x].prev = p;
   }
+}
+`;
+
+// Plants move down and predators up by params.rehue, so each keeps its gap to what it eats.
+const REHUE = COMMON + `
+@group(0) @binding(1) var<storage, read_write> orgs: array<Org>;
+
+@compute @workgroup_size(${WG})
+fn main(@builtin(global_invocation_id) g: vec3u) {
+  if (g.x >= params.total || orgs[g.x].alive == 0u) { return; }
+  let s = species_of(g.x);
+  if (s == 1u) { return; }
+  let h = (orgs[g.x].hue + select(-params.rehue, params.rehue, s == 2u)) % 360.0;
+  orgs[g.x].hue = select(h, h + 360.0, h < 0.0);
 }
 `;
 
@@ -1344,7 +1437,7 @@ export function paramsFor(v, world, frame, seed) {
 		cells: grid[0] * grid[1],
 		total: species[2].base + species[2].cap,
 		radius: v.radius, roam: ROAMS[v.roam], screen_factor: screenFactor(world),
-		min_size: v.minSize, max_size: v.maxSize, food_offset: v.foodHueOffset, budget: v.searchBudget, model: MODELS[v.model], species,
+		min_size: v.minSize, max_size: v.maxSize, food_offset: v.foodHueOffset, budget: v.searchBudget, model: MODELS[v.model], rehue: 0, species,
 		plant_growth: v.plantGrowth / 100, plant_mate_size: v.plantMateSize, plant_spread: v.plantSpread, plant_scatter: v.plantScatter,
 	};
 }
@@ -1396,6 +1489,7 @@ export function resumable(saved) {
 
 const KERNELS = {
 	rewrap: [REWRAP],
+	rehue: [REHUE],
 	gridCount: [GRID_COUNT],
 	scanBlocks: [SCAN_BLOCKS],
 	scanSums: [SCAN_SUMS],
@@ -1505,6 +1599,11 @@ export class Sim {
 	}
 
 	/** New world size: rebuild the grid buffers, which hold no state between frames. */
+	/** Shift plant hues down and predator hues up by `delta`° on the next step, as the food offset grows by it. */
+	rehue(delta) {
+		this.rehueBy = (this.rehueBy ?? 0) + delta;
+	}
+
 	resize(world) {
 		const next = world.map((d) => Math.max(1, d));
 		this.rewrap ||= Boolean(this.world) && (next[0] < this.world[0] || next[1] < this.world[1]);
@@ -1526,7 +1625,7 @@ export class Sim {
 
 	/** Encode one frame's passes; `passes` selects a subset for tests. */
 	step(encoder, passes = PASSES) {
-		const p = paramsFor(this.values, this.world, this.frame, this.seed);
+		const p = { ...paramsFor(this.values, this.world, this.frame, this.seed), rehue: this.rehueBy ?? 0 };
 		this.device.queue.writeBuffer(this.uniform, 0, PARAMS.bytes(p));
 		this.frame++;
 		this.params = p;
@@ -1543,6 +1642,8 @@ export class Sim {
 		const perWG = (k) => Math.ceil(k / WG);
 		if (this.rewrap) run('rewrap', perWG(p.total));
 		this.rewrap = false;
+		if (p.rehue) run('rehue', perWG(p.total));
+		this.rehueBy = 0;
 		if (passes.includes('grid')) {
 			run('gridCount', perWG(p.total));
 			run('scanBlocks', Math.ceil(n / TILE));
@@ -1643,14 +1744,14 @@ const STROKE = PAINT + `
 fn org_color(o: Org, s: u32) -> vec4f {
   let sat = min(1.25 - o.age / o.max_age, 1.0);
   if (s == 0u) {
-    return vec4f(hsl(o.hue, sat, 0.6 - 0.4 * o.age / o.max_age), look.plant_alpha);
+    return vec4f(hsl(o.hue + look.hue_shift, sat, 0.6 - 0.4 * o.age / o.max_age), look.plant_alpha);
   }
   let e = o.energy / max_energy(s, o);
   if (look.colour == ${COLOURS.hunger}u) {
     let factor = min(1.0 / o.size, 0.5);
-    return vec4f(hsl(o.hue, sat, 0.75 * e), max(factor * (1.0 - e), 0.1));
+    return vec4f(hsl(o.hue + look.hue_shift, sat, 0.75 * e), max(factor * (1.0 - e), 0.1));
   }
-  return vec4f(hsl(o.hue, sat, 0.2 + 0.4 * e), 0.75);
+  return vec4f(hsl(o.hue + look.hue_shift, sat, 0.2 + 0.4 * e), 0.75);
 }
 
 @vertex
@@ -1681,7 +1782,7 @@ fn mark(@builtin(vertex_index) v: u32, @builtin(instance_index) k: u32) -> V {
     let d = deaths[k];
     let p = d.pos * look.scale;
     if (d.kind == DIED_EATEN && (look.marks & ${MARK_KILLS}u) != 0u) {
-      return quad(p, p, 4.0 * d.size * look.scale, v, vec4f(hsl(d.hue, 1.0, 0.8), 0.8), 0.0);
+      return quad(p, p, 4.0 * d.size * look.scale, v, vec4f(hsl(d.hue + look.hue_shift, 1.0, 0.8), 0.8), 0.0);
     }
     if (d.kind == DIED_STARVED && (look.marks & ${MARK_STARVATION}u) != 0u) {
       return quad(p, p, 3.0 * d.size * look.scale, v, vec4f(0.0, 0.0, 0.0, 0.7), 1.0);
@@ -1693,7 +1794,7 @@ fn mark(@builtin(vertex_index) v: u32, @builtin(instance_index) k: u32) -> V {
   if (j - params.species[s].base >= counters[BIRTHS + s]) { return hidden(); }
   let c = births[j];
   let p = c.pos * look.scale;
-  return quad(p, p, c.size * look.scale, v, vec4f(hsl(c.hue, 1.0, 0.7), 0.9), 0.0);
+  return quad(p, p, c.size * look.scale, v, vec4f(hsl(c.hue + look.hue_shift, 1.0, 0.7), 0.9), 0.0);
 }
 `;
 
@@ -1767,7 +1868,7 @@ function lookFor(v, scale) {
 		stroke: STROKES[v.stroke],
 		colour: COLOURS[v.colour],
 		marks: (v.markKills ? MARK_KILLS : 0) | (v.markStarvation ? MARK_STARVATION : 0) | (v.markBirths ? MARK_BIRTHS : 0),
-		plant_alpha: plantAlpha(v),
+		plant_alpha: plantAlpha(v), hue_shift: v.hueShift,
 	};
 }
 
@@ -1982,47 +2083,32 @@ class App {
 		this.restart(snapshot);
 	}
 
+	/** The settings form: shared rows of a species table, then a fieldset per other group. */
 	buildPanel() {
 		const { form } = this.dom;
 		this.inputs = new Map();
 		this.locks = new Map();
-		this.rows = new Map();
+		this.dials = new Map();
+		// Each element shown only while the running model has one of its settings.
+		this.shown = [];
 		const groups = new Map();
 		for (const s of SETTINGS) {
-			if (!groups.has(s.group)) {
-				const fieldset = document.createElement('fieldset');
-				fieldset.append(Object.assign(document.createElement('legend'), { textContent: s.group }));
-				groups.set(s.group, fieldset);
-				form.append(fieldset);
-			}
+			if (groups.has(s.group) || SPECIES_GROUPS.includes(s.group)) continue;
+			const fieldset = this.fieldset(s.group);
+			const pairs = Object.assign(document.createElement('div'), { className: 'pairs' });
+			if (s.group === 'Rendering') fieldset.append(this.lookBar());
+			fieldset.append(pairs);
+			groups.set(s.group, pairs);
+			form.append(fieldset);
+			// The model, in Behaviour, decides which species rows show, so the table follows it.
+			if (s.group === 'Behaviour') form.append(this.speciesFieldset());
+		}
+		for (const s of SETTINGS.filter((s) => !SPECIES_GROUPS.includes(s.group))) {
 			const label = document.createElement('label');
-			label.append(s.label);
-			let input;
-			if (s.options) {
-				input = document.createElement('select');
-				for (const o of s.options) input.append(new Option(o, o));
-			} else {
-				input = document.createElement('input');
-				input.type = typeof s.def === 'boolean' ? 'checkbox' : 'number';
-				for (const k of ['min', 'max', 'step']) if (s[k] !== undefined) input[k] = s[k];
-				if (input.type === 'number' && s.step === undefined) input.step = 'any';
-			}
-			input.id = s.id;
+			label.append(s.label, this.control(s));
 			label.htmlFor = s.id;
-			const controls = document.createElement('span');
-			controls.append(input);
-			if (GENES.includes(s)) controls.append(this.lockButton(s.id));
-			label.append(controls);
 			groups.get(s.group).append(label);
-			this.inputs.set(s.id, input);
-			this.rows.set(s, label);
-			const commit = (event) => {
-				if (s.apply === 'restart' && event.type === 'input') return;
-				const raw = input.type === 'checkbox' ? input.checked : input.value;
-				this.apply({ ...this.values, [s.id]: normalize(s, raw, this.values[s.id]) });
-			};
-			input.addEventListener('input', commit);
-			input.addEventListener('change', commit);
+			this.shown.push([label, [s]]);
 		}
 		this.dom.reset.addEventListener('click', () => {
 			this.breeder = new Breeder();
@@ -2038,8 +2124,97 @@ class App {
 			if (this.values.breed) this.apply(this.breeder.spawn(this.values));
 			this.restart();
 		});
-		this.buildPresets();
+		this.listPresets = this.presetBar(this.dom, PRESET_IDS.simulation, () => this.presets, (next) => {
+			this.presets = next;
+			writeStore(this.dom.storage, this.keys.presets, next);
+		});
 		this.showValues();
+	}
+
+	fieldset(legend) {
+		const fieldset = document.createElement('fieldset');
+		fieldset.append(Object.assign(document.createElement('legend'), { textContent: legend }));
+		return fieldset;
+	}
+
+	/** Plants, animals and predators side by side, a row for each setting they share. */
+	speciesFieldset() {
+		const SPECIES = { plant: 'Plants', animal: 'Animals', predator: 'Predators' };
+		const fieldset = this.fieldset('Species');
+		const table = document.createElement('table');
+		const head = table.createTHead().insertRow();
+		head.append(document.createElement('th'));
+		for (const [key, name] of Object.entries(SPECIES)) head.append(Object.assign(document.createElement('th'), { className: key, textContent: name }));
+		const body = table.createTBody();
+		for (const { label, cells } of speciesTable()) {
+			const tr = body.insertRow();
+			tr.insertCell().textContent = label;
+			for (const key of Object.keys(SPECIES)) {
+				const td = Object.assign(tr.insertCell(), { className: key });
+				const s = cells[key];
+				if (!s) continue;
+				td.append(this.control(s, `${SPECIES[key]}: ${label}`));
+				this.shown.push([td, [s]]);
+			}
+			this.shown.push([tr, Object.values(cells)]);
+		}
+		const scroll = Object.assign(document.createElement('div'), { className: 'table' });
+		scroll.append(table);
+		fieldset.append(scroll);
+		return fieldset;
+	}
+
+	/** Setting `s`'s input, with its lock when breeding may change it; `name` labels an input with no label of its own. */
+	control(s, name) {
+		let input;
+		if (s.options) {
+			input = document.createElement('select');
+			for (const o of s.options) input.append(new Option(o, o));
+		} else {
+			input = document.createElement('input');
+			input.type = s.dial ? 'range' : typeof s.def === 'boolean' ? 'checkbox' : 'number';
+			for (const k of ['min', 'max', 'step']) if (s[k] !== undefined) input[k] = s[k];
+			if (input.type === 'number' && s.step === undefined) input.step = 'any';
+		}
+		input.id = s.id;
+		if (name) input.setAttribute('aria-label', name);
+		const commit = (event) => {
+			if (s.apply === 'restart' && event.type === 'input') return;
+			const raw = input.type === 'checkbox' ? input.checked : input.value;
+			this.apply({ ...this.values, [s.id]: normalize(s, raw, this.values[s.id]) });
+		};
+		input.addEventListener('input', commit);
+		input.addEventListener('change', commit);
+		this.inputs.set(s.id, input);
+		const control = Object.assign(document.createElement('span'), { className: 'control' });
+		control.append(input);
+		if (s.dial) {
+			const value = document.createElement('output');
+			value.htmlFor = s.id;
+			control.append(value);
+			this.dials.set(s.id, value);
+		}
+		if (GENES.includes(s)) control.append(this.lockButton(s.id));
+		return control;
+	}
+
+	/** The look's own preset bar, kept apart from the models' simulation presets. */
+	lookBar() {
+		const bar = Object.assign(document.createElement('div'), { className: 'bar' });
+		const look = {
+			preset: Object.assign(document.createElement('select'), { id: 'look' }),
+			presetName: Object.assign(document.createElement('input'), { id: 'lookName', type: 'text', placeholder: 'Look preset name' }),
+			presetSave: Object.assign(document.createElement('button'), { id: 'lookSave', type: 'button', textContent: 'Save' }),
+			presetDelete: Object.assign(document.createElement('button'), { id: 'lookDelete', type: 'button', textContent: 'Delete' }),
+		};
+		look.preset.setAttribute('aria-label', 'Look preset');
+		bar.append(...Object.values(look));
+		this.looks = readStore(this.dom.storage, LOOKS_KEY) ?? {};
+		this.presetBar(look, PRESET_IDS.look, () => this.looks, (next) => {
+			this.looks = next;
+			writeStore(this.dom.storage, LOOKS_KEY, next);
+		});
+		return bar;
 	}
 
 	/** A toggle that keeps breeding off setting `id` while pressed. */
@@ -2057,37 +2232,38 @@ class App {
 		return lock;
 	}
 
-	buildPresets() {
-		const { preset, presetName, presetSave, presetDelete, storage } = this.dom;
-		this.listPresets = () => preset.replaceChildren(new Option('Choose a preset', ''),
-			...[...Object.keys(PRESETS), ...Object.keys(this.presets)].map((name) => new Option(name, name)));
+	/** Wires a preset bar over the settings `ids`, reading and writing its presets; returns its relister. */
+	presetBar({ preset, presetName, presetSave, presetDelete }, ids, read, write) {
+		const list = () => preset.replaceChildren(new Option('Choose a preset', ''),
+			...[...Object.keys(PRESETS), ...Object.keys(read())].map((name) => new Option(name, name)));
 		const store = (next, refusal) => {
 			presetName.setCustomValidity(next ? '' : refusal);
 			if (!next) return presetName.reportValidity();
-			this.presets = next;
-			writeStore(storage, this.keys.presets, next);
-			this.listPresets();
+			write(next);
+			list();
 		};
-		this.listPresets();
+		list();
 		preset.addEventListener('change', () => {
 			if (!preset.value) return;
 			presetName.value = preset.value;
-			this.apply(presetValues(preset.value, this.presets, this.values));
+			this.apply(presetValues(preset.value, read(), this.values, ids));
 			preset.value = '';
 		});
 		presetName.addEventListener('input', () => presetName.setCustomValidity(''));
 		presetSave.addEventListener('click', () =>
-			store(savePreset(this.presets, presetName.value.trim(), this.values), 'Name the preset; the built-in names are taken.'));
+			store(savePreset(read(), presetName.value.trim(), this.values, ids), 'Name the preset; the built-in names are taken.'));
 		presetDelete.addEventListener('click', () =>
-			store(deletePreset(this.presets, presetName.value.trim()), 'Only presets you saved can be deleted.'));
+			store(deletePreset(read(), presetName.value.trim()), 'Only presets you saved can be deleted.'));
+		return list;
 	}
 
 	showValues() {
-		for (const [s, row] of this.rows) row.hidden = !inModel(s, this.values.model);
+		for (const [element, settings] of this.shown) element.hidden = !settings.some((s) => inModel(s, this.values.model));
 		for (const [id, input] of this.inputs) {
 			if (input.type === 'checkbox') input.checked = this.values[id];
 			else if (document.activeElement !== input) input.value = this.values[id];
 		}
+		for (const [id, value] of this.dials) value.value = `${this.values[id]}°`;
 		for (const [id, lock] of this.locks) {
 			const locked = !this.values.unlocked.includes(id);
 			Object.assign(lock, { ariaPressed: String(locked),
@@ -2098,6 +2274,7 @@ class App {
 	apply(next) {
 		if (next.model !== this.values.model) return void this.switchModel(next.model);
 		const effects = changeEffect(this.values, next);
+		if (effects.has('rehue')) this.sim.rehue(next.foodHueOffset - this.values.foodHueOffset);
 		const toggled = next.breed !== this.values.breed || next.unlocked !== this.values.unlocked;
 		this.values = next;
 		if (toggled) this.save(null);

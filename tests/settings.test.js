@@ -44,7 +44,7 @@ Deno.test('apply stage: a change reports every effect its rows declare', () => {
 	assertEquals(effects({ ...d, resolution: 0.5 }), ['resize']);
 	assertEquals(effects({ ...d, radius: 37 }), ['live']);
 	assertEquals(effects({ ...d, startSize: 7.5 }), ['restart']);
-	assertEquals(effects({ ...d, foodHueOffset: 180 }), ['restart']);
+	assertEquals(effects({ ...d, foodHueOffset: 180 }), ['rehue']);
 	assertEquals(effects({ ...d, roam: 'spiral' }), ['live']);
 	assertEquals(effects({ ...d, predatorCap: 77, resolution: 0.5, fade: 0.3 }), ['live', 'resize', 'restart']);
 	assertEquals(effects({ ...d }), []);
