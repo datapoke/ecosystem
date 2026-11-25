@@ -190,6 +190,18 @@ try {
 	check((await options()).includes('Smoke test'), 'a saved preset survives a reload');
 	await choose('Smoke test');
 	check(await value('radius') === '77' && await value('animalMaxAge') === '157', 'a saved preset applies every setting it saved');
+	// The radius is locked by default and the max age unlocked.
+	await set('radius', 61);
+	await set('animalMaxAge', 158);
+	await page(`document.getElementById('presetLocked').click()`);
+	await choose('Smoke test');
+	check(await value('radius') === '61' && await value('animalMaxAge') === '157', 'unticked, a preset leaves locked settings alone');
+	await click('radiusLock');
+	await choose('Smoke test');
+	check(await value('radius') === '77' && !(await locked('radius')), 'unticked, a preset keeps the current locks');
+	await page(`document.getElementById('presetLocked').click()`);
+	await choose('Smoke test');
+	check(await locked('radius'), 'ticked, a preset sets the locks it saved');
 	await click('presetDelete');
 	check(!(await options()).includes('Smoke test') && !(await stored('ecosystem.presets.e=m*a')).includes('Smoke test'), 'a saved preset deletes');
 	await page(`document.getElementById('presetName').value = 'Default'`);

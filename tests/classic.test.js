@@ -1,5 +1,5 @@
 import { assert, assertAlmostEquals, assertEquals } from 'jsr:@std/assert@1';
-import { huntedBy, gpu, loadCore, readOrgs, run, simWith } from './harness.js';
+import { gpu, loadCore, readOrgs, run, simWith } from './harness.js';
 
 const core = await loadCore();
 const device = await gpu();
@@ -41,15 +41,32 @@ Deno.test('classic mate: young start with the fixed starting energy, whatever th
 	const settings = { ...SETTINGS, animalSizeMutation: 0, animalHueMutation: 0, maxSize: 3 };
 	const sim = await simWith(core, device, settings, [[plant([100.4, 100]), plant([103.4, 100])], pair, []]);
 	await run(device, sim, ['grid', 'animals', 'commit']);
-	const young = (await readOrgs(core, device, sim)).slice(40, 70).filter((o) => o.alive && o.age === 0);
+	const orgs = (await readOrgs(core, device, sim)).slice(40, 70);
+	const young = orgs.filter((o) => o.alive && o.age === 0);
 	assertEquals(young.map((y) => [y.size, y.energy]), [[3, 33], [3, 33]]);
+});
+
+Deno.test('classic mate: young set off on the parent\'s heading at a speed of their own', async () => {
+	const pair = [
+		animal([100, 100], { energy: 170, age: 39, max_age: 300, vel: moving(1, 0.7) }),
+		animal([103, 100], { energy: 170, age: 39, max_age: 300, hue: 125, sex: MALE, vel: moving(1, -2) }),
+	];
+	const sim = await simWith(core, device, { ...SETTINGS, animalSpeed: 1.3 }, [[plant([100.4, 100]), plant([103.4, 100])], pair, []]);
+	await run(device, sim, ['grid', 'animals', 'commit']);
+	const orgs = (await readOrgs(core, device, sim)).slice(40, 70);
+	const young = orgs.filter((o) => o.alive && o.age === 0);
+	// Both young take the heading of the parent that bore them, one of two distinct ones.
+	const on = (o) => heading(o.vel).toFixed(5);
+	assertEquals(young.length, 2);
+	assert(orgs.slice(0, 2).some((p) => young.every((y) => on(y) === on(p))), JSON.stringify(young.map(on)));
+	// Screen factor 1: species speed 1.3 ± 0.5.
+	assert(young.every((y) => Math.abs(Math.hypot(...y.vel) - 1.3) <= 0.5 + 1e-6), JSON.stringify(young.map((y) => y.vel)));
 });
 
 // A fed animal (energy 250 of 260) at [100, 100] would idle at 0.25 × 260 / 250 of its speed 2.
 const pace = async (animals, predators = []) => {
 	const fed = animal([100, 100], { energy: 250, vel: moving(2) });
 	const sim = await simWith(core, device, { ...SETTINGS, animalFear: 30, ...SNAP }, [[], [fed, ...animals], predators]);
-	if (predators.length) huntedBy(core, device, sim, 40, 70);
 	await run(device, sim, ['grid', 'animals']);
 	return (await readOrgs(core, device, sim))[40];
 };

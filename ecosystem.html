@@ -48,7 +48,8 @@
 	#panel .lock[aria-pressed=false] { color: var(--ink); }
 	#panel .lock[aria-pressed=false] .shackle { transform: rotate(40deg); }
 	#panel .bar { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 10px; }
-	#panel .bar input { flex: 1; min-width: 8em; }
+	#panel .bar input[type=text] { flex: 1; min-width: 8em; }
+	#panel .bar .overwrite { gap: 4px; margin: 0; white-space: nowrap; }
 	#panel .chooser { position: relative; }
 	/* A chooser keeps the look of a closed dropdown; only its menu is the page's own. */
 	#panel .choose { box-sizing: border-box; max-width: 100%; padding: 2px 22px 2px 6px; overflow: hidden; text-align: left;
@@ -183,7 +184,7 @@ export const PARAMS = layout('Params', [
 	['world', 'vec2f'], ['frame', 'u32'], ['seed', 'u32'],
 	['grid', 'vec2u'], ['cells', 'u32'], ['total', 'u32'],
 	['radius', 'f32'], ['roam', 'u32'], ['screen_factor', 'f32'],
-	['min_size', 'f32'], ['max_size', 'f32'], ['food_offset', 'f32'], ['budget', 'u32'],
+	['min_size', 'f32'], ['max_size', 'f32'], ['food_offset', 'f32'], ['budget', 'u32'], ['claim_crowd', 'f32'],
 	['plant_growth', 'f32'], ['plant_mate_size', 'f32'], ['plant_spread', 'f32'], ['plant_scatter', 'f32'], ['model', 'u32'], ['rehue', 'f32'],
 	['species', SPECIES, 3],
 ]);
@@ -287,6 +288,7 @@ export const SETTINGS = [
 	{ id: 'predatorCap', group: 'Populations', label: 'Capacity', def: 100000, apply: 'restart', min: 2, max: CAPACITY_MAX, step: 1, breed: [5000, 150000] },
 	{ id: 'radius', group: 'Behaviour', label: 'Sensing radius (px)', def: 128, min: 8, breed: [32, 256] },
 	{ id: 'searchBudget', group: 'Behaviour', label: 'Search budget (candidates)', def: 64, min: 1, step: 1, breed: [16, 256] },
+	{ id: 'claimCrowd', group: 'Behaviour', label: 'Claim below (candidates)', def: 16, min: 0, step: 1, breed: [1, 64] },
 	{ id: 'roam', group: 'Behaviour', label: 'Without prey', def: 'wander', options: Object.keys(ROAMS) },
 	{ id: 'model', group: 'Behaviour', label: 'Model', def: 'e=m*a', apply: 'restart', options: Object.keys(MODELS) },
 	{ id: 'speedCap', group: 'Behaviour', label: 'Bred top speed cap (px/frame)', def: 2, min: 0.1, step: 0.1, breed: [0.5, 10], model: 'e=m*a' },
@@ -592,16 +594,21 @@ const LOOKS_KEY = 'ecosystem.looks';
 
 const pick = (values, ids) => Object.fromEntries(ids.filter((id) => id in values).map((id) => [id, values[id]]));
 
-/** `current` with preset `name` applied to the settings `ids`, each one it lacks at its default. */
-export function presetValues(name, saved, current, ids) {
-	const preset = known((Object.hasOwn(PRESETS, name) ? PRESETS : saved)[name]);
-	return { ...current, ...pick(defaults(), ids), ...pick(preset, ids) };
+/**
+ * `current` with preset `name` applied to the settings `ids`, each one it lacks, and its locks, at their defaults.
+ * Overwriting locked settings applies the preset's locks on `ids` too; otherwise only unlocked settings change.
+ */
+export function presetValues(name, saved, current, ids, overwriteLocked) {
+	const preset = { ...defaults(), ...known((Object.hasOwn(PRESETS, name) ? PRESETS : saved)[name]) };
+	if (!overwriteLocked) return { ...current, ...pick(preset, ids.filter((id) => current.unlocked.includes(id))) };
+	const unlocked = GENE_IDS.filter((id) => (ids.includes(id) ? preset : current).unlocked.includes(id));
+	return { ...current, ...pick(preset, ids), unlocked };
 }
 
-/** `saved` with the settings `ids` of `values` stored as `name`, or null for a blank or built-in name. */
+/** `saved` with the settings `ids` of `values`, and their locks, stored as `name`, or null for a blank or built-in name. */
 export function savePreset(saved, name, values, ids) {
 	if (!name || Object.hasOwn(PRESETS, name)) return null;
-	return { ...saved, [name]: pick(values, ids) };
+	return { ...saved, [name]: { ...pick(values, ids), unlocked: values.unlocked.filter((id) => ids.includes(id)) } };
 }
 
 const SPECIES_GROUPS = ['Populations', 'Plants', 'Animals', 'Predators'];
@@ -761,7 +768,7 @@ fn main(@builtin(global_invocation_id) g: vec3u) {
 }
 `;
 
-// A hunter's target is its claim: prey j's word holds its slot + 1, 0 if none.
+// A hungry hunter's target is its claim; j's word holds its slot + 1, or 0.
 // Needs a locks binding.
 const HUNTER_OF = `
 fn hunter_of(j: u32) -> u32 {
@@ -973,8 +980,17 @@ fn mutate_hue(hue: f32, m: f32, r: ptr<function, u32>) -> f32 {
 const SEARCH_FOOD = 0u;
 const SEARCH_MATE = 1u;
 const SEARCH_PARTNER = 2u;
+// Food for a hungry hunter: among fewer candidates than the claim setting,
+// it passes over food another hunter claims, and claims its own.
+const SEARCH_HUNT = 3u;
+const SEARCH_THREAT = 4u;
 const FEMALE = ${SEX.female}u;
 const MALE = ${SEX.male}u;
+// A push shorter than this is one whose threats cancel out.
+const CANCELLED = 1e-6;
+
+// The summed push away from every threat the last threat search accepted.
+var<private> threat_push: vec2f;
 
 fn edible(eater: Org, s: u32, food: Org) -> bool {
   let sp = params.species[s];
@@ -983,11 +999,21 @@ fn edible(eater: Org, s: u32, food: Org) -> bool {
     && hd >= params.food_offset - sp.diet_hue && hd <= params.food_offset + sp.diet_hue;
 }
 
-// Whether o, of species s, accepts j; food another hunter targets is not.
-fn accepts(mode: u32, s: u32, i: u32, o: Org, j: u32) -> bool {
+// The species that eats species s, or NONE.
+fn eater_of(s: u32) -> u32 {
+  for (var t = 0u; t < 3u; t++) {
+    if (params.species[t].food == s) { return t; }
+  }
+  return NONE;
+}
+
+// Whether o, of species s, accepts j of species t, the species it searches.
+fn accepts(mode: u32, s: u32, t: u32, i: u32, o: Org, j: u32) -> bool {
   let p = orgs[j];
   if (j == i || claimed(j)) { return false; }
-  if (mode == SEARCH_FOOD) { return edible(o, s, p) && !hunted_by_another(i, j); }
+  if (mode == SEARCH_FOOD) { return edible(o, s, p); }
+  if (mode == SEARCH_THREAT) { return edible(p, t, o); }
+  if (mode == SEARCH_HUNT) { return edible(o, s, p) && !hunted_by_another(i, j); }
   let sp = params.species[s];
   if (s == 0u) {
     return p.size >= params.plant_mate_size * p.max_size
@@ -1008,10 +1034,18 @@ fn overlap(k: u32, span: u32, f: f32) -> f32 {
 
 // Food: the nearest acceptable organism of the food species within the radius.
 // Mate: the first acceptable organism of the same species within the radius.
+// Threat: an organism able to eat it within its fear distance and the radius;
+// it sums every such organism's push away into threat_push.
 // Partner: the nearest of its species it could mate with, fed or not, within the radius.
 fn search(mode: u32, s: u32, i: u32, o: Org) -> u32 {
-  let t = select(s, params.species[s].food, mode == SEARCH_FOOD);
+  var t = select(s, params.species[s].food, mode == SEARCH_FOOD || mode == SEARCH_HUNT);
   var best_d = params.radius;
+  if (mode == SEARCH_THREAT) {
+    threat_push = vec2f(0.0);
+    t = eater_of(s);
+    best_d = min(params.species[s].fear, best_d);
+  }
+  if (t == NONE) { return NONE; }
   // A cell spans at least the radius, so the 3×3 block round home holds the circle.
   let g = vec2i(params.grid);
   // A grid under 3 cells wide wraps onto itself: walk distinct cells only.
@@ -1031,6 +1065,9 @@ fn search(mode: u32, s: u32, i: u32, o: Org) -> u32 {
     total += count[c];
     near += f32(count[c]) * overlap(k.x, span.x, f.x) * overlap(k.y, span.y, f.y);
   }
+  // In a crowd a hunt is a plain food search.
+  let crowded = near >= params.claim_crowd;
+  let m = select(mode, SEARCH_FOOD, mode == SEARCH_HUNT && crowded);
   // Each candidate is examined with chance q, smooth in o.pos: no cell edge shows.
   let q = min(1.0, f32(params.budget) / max(near, 1.0));
   var r = seed_for(i, 8u + mode);
@@ -1049,13 +1086,21 @@ fn search(mode: u32, s: u32, i: u32, o: Org) -> u32 {
       c++;
     }
     let j = sorted[first[c] + k];
-    let d = length(wrap_delta(orgs[j].pos - o.pos));
-    if (d <= best_d && accepts(mode, s, i, o, j)) {
+    let delta = wrap_delta(orgs[j].pos - o.pos);
+    let d = length(delta);
+    if (d <= best_d && accepts(m, s, t, i, o, j)) {
       if (mode == SEARCH_MATE) { return j; }
       best = j;
+      // The limit stays fixed, so a threat read after a nearer one counts.
+      if (mode == SEARCH_THREAT) {
+        threat_push -= delta / max(d, 1e-6) * (1.0 - d / params.species[s].fear);
+        continue;
+      }
       best_d = d;
     }
   }
+  // A hunter that loses its claim waits to retarget.
+  if (m == SEARCH_HUNT && best != NONE && !try_hunt(i, best)) { return NONE; }
   return best;
 }
 `;
@@ -1129,6 +1174,13 @@ fn steer(v: ptr<function, vec2f>, want: vec2f, m: f32, thrust: f32, drag: f32) -
   return min(n, thrust);
 }
 
+// How near the origin a point passes moving straight from a to b.
+fn nearest(a: vec2f, b: vec2f) -> f32 {
+  let e = b - a;
+  let t = clamp(-dot(a, e) / max(dot(e, e), 1e-12), 0.0, 1.0);
+  return length(a + e * t);
+}
+
 // The heading of v; a classic consumer at rest keeps heading 0.
 fn angle(v: vec2f) -> f32 {
   return select(atan2(v.y, v.x), 0.0, all(v == vec2f(0.0)));
@@ -1155,8 +1207,10 @@ fn agent_child(o: Org, r: ptr<function, u32>) -> Org {
   c.max_size = c.size;
   c.hue = mutate_hue(o.hue, sp.hue_mut, r);
   c.energy = sp.start_share * max_energy(SPECIES, c) + sp.start_energy;
+  // Young take the parent's velocity; a classic one, its heading only.
+  c.vel = o.vel;
   if (params.model == CLASSIC) {
-    let dir = rand(r) * 6.2831853;
+    let dir = angle(o.vel);
     c.vel = (sp.speed * params.screen_factor + rand(r) - 0.5) * vec2f(cos(dir), sin(dir));
   }
   c.max_age = sp.max_age + sp.age_jitter * rand(r);
@@ -1193,26 +1247,20 @@ fn main(@builtin(global_invocation_id) g: vec3u) {
     o.focus = NONE;
     // A unit vector to run along until the next retarget; zero is calm.
     o.flee = vec2f(0.0);
-    // An animal fears only its chaser, once within its fear distance.
-    let chaser = hunter_of(i);
-    var threatened = false;
-    if (sp.fear > 0.0 && chaser != NONE) {
-      let away = wrap_delta(o.pos - orgs[chaser].pos);
-      threatened = length(away) <= min(sp.fear, params.radius);
-      if (threatened) {
-        // A chaser on top of it points nowhere: it runs on its own heading.
-        var a = angle(away);
-        if (all(away == vec2f(0.0))) { a = heading(o.vel, &r); }
-        var veer = i ^ pcg(o.gen ^ pcg(params.seed ^ (u32(o.age) / ${RETARGET}u)));
-        a += (rand(&veer) * 2.0 - 1.0) * ${FLEE_JINK};
-        o.flee = vec2f(cos(a), sin(a));
-      }
+    let threatened = sp.fear > 0.0 && search(SEARCH_THREAT, SPECIES, i, o) != NONE;
+    if (threatened) {
+      // Pushes that cancel leave the animal on its own heading.
+      var a = atan2(threat_push.y, threat_push.x);
+      if (length(threat_push) < CANCELLED) { a = heading(o.vel, &r); }
+      var veer = i ^ pcg(o.gen ^ pcg(params.seed ^ (u32(o.age) / ${RETARGET}u)));
+      a += (rand(&veer) * 2.0 - 1.0) * ${FLEE_JINK};
+      o.flee = vec2f(cos(a), sin(a));
     }
     // Fed, a male seeks food and a female a partner.
     let seeks_food = !fed || o.sex == MALE;
-    if (!threatened && !tired) { o.focus = search(select(SEARCH_PARTNER, SEARCH_FOOD, seeks_food), SPECIES, i, o); }
-    // A food target is a claim; a hunter that loses one waits to retarget.
-    if (seeks_food && o.focus != NONE && !try_hunt(i, o.focus)) { o.focus = NONE; }
+    // Eating clears the target, so no claim outlasts its hunter's hunger.
+    let food_search = select(SEARCH_FOOD, SEARCH_HUNT, !fed);
+    if (!threatened && !tired) { o.focus = search(select(SEARCH_PARTNER, food_search, seeks_food), SPECIES, i, o); }
     if (o.focus != NONE) { o.focus_gen = orgs[o.focus].gen; }
   }
   var focus_pos = vec2f(0.0);
@@ -1284,8 +1332,9 @@ fn main(@builtin(global_invocation_id) g: vec3u) {
     } else if (partnered && dist <= ${KEEP}.0) {
       want = focus_vel;
     } else if (o.focus != NONE && !stalking) {
-      // No faster than it can shed by the target, nor past it this frame.
-      let closing = min(min(speed, sqrt(2.0 * thrust / m * dist)), dist);
+      // Food is run onto and eaten in passing; a partner, braked to.
+      var closing = speed;
+      if (!hunting) { closing = min(min(speed, sqrt(2.0 * thrust / m * dist)), dist); }
       want = focus_vel + d / max(dist, 1e-6) * closing;
     } else {
       let h = heading(o.vel, &r) + roam_turn(fed, spiral, sp.turn_sign, &r);
@@ -1303,7 +1352,8 @@ fn main(@builtin(global_invocation_id) g: vec3u) {
   }
 
   var ate = false;
-  if (hunting && hungry(SPECIES, o) && length(wrap_delta(aim - o.pos)) <= reach) {
+  let missed = nearest(wrap_delta(focus_pos - o.prev), wrap_delta(aim - o.pos));
+  if (hunting && hungry(SPECIES, o) && missed <= reach) {
     if (claim(o.focus)) {
       o.energy += bite;
       o.chase = 0u;
@@ -1478,7 +1528,7 @@ export function paramsFor(v, world, frame, seed) {
 		cells: grid[0] * grid[1],
 		total: species[2].base + species[2].cap,
 		radius: v.radius, roam: ROAMS[v.roam], screen_factor: screenFactor(world),
-		min_size: v.minSize, max_size: v.maxSize, food_offset: v.foodHueOffset, budget: v.searchBudget, model: MODELS[v.model], rehue: 0, species,
+		min_size: v.minSize, max_size: v.maxSize, food_offset: v.foodHueOffset, budget: v.searchBudget, claim_crowd: v.claimCrowd, model: MODELS[v.model], rehue: 0, species,
 		plant_growth: v.plantGrowth / 100, plant_mate_size: v.plantMateSize, plant_spread: v.plantSpread, plant_scatter: v.plantScatter,
 	};
 }
@@ -2328,9 +2378,12 @@ class App {
 		const name = make('input', { id: `${prefix}Name`, type: 'text', placeholder: `${noun} preset name` });
 		const save = make('button', { id: `${prefix}Save`, type: 'button', textContent: 'Save' });
 		const remove = make('button', { id: `${prefix}Delete`, type: 'button', textContent: 'Delete' });
+		const locked = make('input', { id: `${prefix}Locked`, type: 'checkbox', checked: true });
+		const overwrite = make('label', { className: 'overwrite' });
+		overwrite.append(locked, 'Overwrite locked');
 		const [chooser, button, list] = this.chooser(prefix, `${noun} preset`, () => [...Object.keys(PRESETS), ...Object.keys(read())], (preset) => {
 			name.value = preset;
-			this.apply(presetValues(preset, read(), this.values, ids));
+			this.apply(presetValues(preset, read(), this.values, ids, locked.checked));
 		});
 		button.textContent = 'Choose a preset';
 		const store = (next, refusal) => {
@@ -2344,7 +2397,7 @@ class App {
 			store(savePreset(read(), name.value.trim(), this.values, ids), 'Name the preset; the built-in names are taken.'));
 		remove.addEventListener('click', () => store(deletePreset(read(), name.value.trim()), 'Only presets you saved can be deleted.'));
 		const bar = make('div', { className: 'bar' });
-		bar.append(chooser, name, save, remove);
+		bar.append(chooser, name, save, remove, overwrite);
 		return [bar, list];
 	}
 
