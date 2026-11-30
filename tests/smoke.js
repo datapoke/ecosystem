@@ -127,6 +127,34 @@ try {
 		'bred and new plant settings start unlocked, the rest locked, and the breed flag has no lock');
 	await page(`document.getElementById('animalMaxAgeLock').click()`);
 	check(await locked('animalMaxAge'), 'a lock toggles');
+	// A real mouse: the max-age locks of plants, animals and predators share a row.
+	const centre = (id) => page(`(() => {
+		const r = document.getElementById('${id}').getBoundingClientRect();
+		return [r.left + r.width / 2, r.top + r.height / 2];
+	})()`);
+	const mouse = (type, [x, y], buttons) => send('Input.dispatchMouseEvent', { type, x, y, button: 'left', buttons, clickCount: 1 });
+	const drag = async (ids) => {
+		// Scrolling to one lock can move another, so every lock is measured after it.
+		await page(`document.getElementById('${ids[0]}Lock').scrollIntoView({ block: 'center' })`);
+		await sleep(300);
+		const points = [];
+		for (const id of ids) points.push(await centre(`${id}Lock`));
+		await mouse('mousePressed', points[0], 1);
+		for (const point of points.slice(1)) await mouse('mouseMoved', point, 1);
+		await mouse('mouseReleased', points.at(-1), 0);
+	};
+	const ages = ['plantMaxAge', 'animalMaxAge', 'predatorMaxAge'];
+	const wasOpen = await page(`document.getElementById('panel').classList.contains('open')`);
+	await page(`document.getElementById('panel').classList.add('open')`);
+	const states = async () => JSON.stringify(await Promise.all(ages.map(locked)));
+	// Plants and predators start unlocked, animals locked; the checks end the same way.
+	await drag(ages);
+	check(await states() === '[true,true,true]', 'a drag from an unlocked lock locks every lock it crosses');
+	await drag(ages.toReversed());
+	check(await states() === '[false,false,false]', 'a drag from a locked lock unlocks every lock it crosses');
+	await drag(['animalMaxAge']);
+	check(await states() === '[false,true,false]', 'a click toggles one lock once');
+	await page(`document.getElementById('panel').classList.toggle('open', ${wasOpen})`);
 	const before = await numbers();
 	await tick('breed');
 	await set('animalCap', 2);

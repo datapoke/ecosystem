@@ -42,7 +42,7 @@
 	#panel button { padding: 3px 10px; background: none; border: 1px solid var(--rule); border-radius: 3px; cursor: pointer; }
 	#panel button:hover { border-color: var(--dim); }
 	#panel :focus-visible { outline: 2px solid var(--ink); outline-offset: 1px; }
-	#panel .lock { padding: 0 0 0 3px; border: 0; color: var(--dim); vertical-align: middle; }
+	#panel .lock { padding: 0 0 0 3px; border: 0; color: var(--dim); vertical-align: middle; touch-action: none; }
 	#panel .lock svg { display: block; width: 15px; height: 15px; }
 	#panel .lock .shackle { transform-origin: 11px 9px; transition: transform 0.15s; }
 	#panel .lock[aria-pressed=false] { color: var(--ink); }
@@ -2181,6 +2181,12 @@ class App {
 		const { form } = this.dom;
 		this.inputs = new Map();
 		this.locks = new Map();
+		// A drag over the locks: the state it sets and its last point, or null.
+		this.dragging = null;
+		document.addEventListener('pointermove', (event) => {
+			if (this.dragging) this.dragLocks(event.clientX, event.clientY);
+		});
+		for (const type of ['pointerup', 'pointercancel']) document.addEventListener(type, () => { this.dragging = null; });
 		this.dials = new Map();
 		// Each element shown only while the running model has one of its settings.
 		this.shown = [];
@@ -2401,19 +2407,47 @@ class App {
 		return [bar, list];
 	}
 
-	/** A toggle that keeps breeding off setting `id` while pressed. */
+	/** A toggle that keeps breeding off setting `id` while pressed; a drag from it sets every lock it crosses alike. */
 	lockButton(id) {
 		const lock = Object.assign(document.createElement('button'), { type: 'button', id: `${id}Lock`, className: 'lock' });
 		// Unlocked, the shackle swings right about its right leg.
 		lock.innerHTML = `<svg viewBox="0 0 18 18" aria-hidden="true">
 			<path class="shackle" d="M5 9V6a3 3 0 0 1 6 0v3" fill="none" stroke="currentColor" stroke-width="2"/>
 			<rect x="2" y="9" width="12" height="8" rx="1.5" fill="currentColor"/></svg>`;
-		lock.addEventListener('click', () => {
-			const has = (g) => this.values.unlocked.includes(g);
-			this.apply({ ...this.values, unlocked: GENES.map((g) => g.id).filter((g) => (g === id) !== has(g)) });
+		lock.dataset.gene = id;
+		// A pointer toggles on press; a key press arrives as a click with no detail.
+		lock.addEventListener('click', (event) => {
+			if (event.detail === 0) this.setLocked(id, !this.isLocked(id));
+		});
+		lock.addEventListener('pointerdown', (event) => {
+			if (event.button !== 0) return;
+			event.preventDefault();
+			this.dragging = { locked: !this.isLocked(id), at: [event.clientX, event.clientY] };
+			this.setLocked(id, this.dragging.locked);
 		});
 		this.locks.set(id, lock);
 		return lock;
+	}
+
+	isLocked(id) {
+		return !this.values.unlocked.includes(id);
+	}
+
+	setLocked(id, locked) {
+		if (this.isLocked(id) === locked) return;
+		this.apply({ ...this.values, unlocked: GENE_IDS.filter((g) => (g === id ? !locked : this.values.unlocked.includes(g))) });
+	}
+
+	/** Sets every lock on the drag's path since its last point, sampled finer than a lock is wide. */
+	dragLocks(x, y) {
+		const [x0, y0] = this.dragging.at;
+		const steps = Math.ceil(Math.hypot(x - x0, y - y0) / 4);
+		for (let k = 1; k <= steps; k++) {
+			const at = document.elementFromPoint(x0 + (x - x0) * k / steps, y0 + (y - y0) * k / steps);
+			const id = at?.closest('.lock')?.dataset.gene;
+			if (id) this.setLocked(id, this.dragging.locked);
+		}
+		this.dragging.at = [x, y];
 	}
 
 	showValues() {
