@@ -158,7 +158,8 @@ try {
 	await drag(['animalMaxAge']);
 	check(await states() === '[false,true,false]', 'a click toggles one lock once');
 	await page(`document.getElementById('panel').classList.toggle('open', ${wasOpen})`);
-	check(await page(`document.getElementById('breed').checked`), 'breeding starts on');
+	check(!(await page(`document.getElementById('breed').checked`)), 'breeding starts off');
+	await tick('breed');
 	// Two short-lived animals end the run soon.
 	await set('animalMaxAge', 200);
 	const before = await numbers();
@@ -185,8 +186,9 @@ try {
 		&& !wiped.unlocked.includes('animalMaxAge') && await page(`document.getElementById('breed').checked`),
 		`reset breeding empties the record and keeps the breed flag and locks: ${JSON.stringify(wiped).slice(0, 200)}`);
 	await page(`document.getElementById('reset').click()`);
-	check(await stored() === null && await page(`document.getElementById('breed').checked`), 'reset clears breeding and leaves it on');
+	check(await stored() === null && !(await page(`document.getElementById('breed').checked`)), 'reset clears breeding and turns it off');
 	check(await locked('plantMaxAge') && !(await locked('predatorMaxAge')), 'reset restores the default locks');
+	await tick('breed');
 	const kept = await numbers();
 	await page(`document.getElementById('restart').click()`);
 	const spawned = await numbers();

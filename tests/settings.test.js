@@ -37,6 +37,11 @@ Deno.test('reset: defaults() holds every default, fresh each call, and resetting
 	assertEquals(core.changeEffect(changed, core.defaults()).has('restart'), true);
 });
 
+Deno.test('defaults: breeding off, a fade of 0.05 and an exposure of 1', () => {
+	const d = core.defaults();
+	assertEquals([d.breed, d.fade, d.exposure], [false, 0.05, 1]);
+});
+
 Deno.test('apply stage: a change reports every effect its rows declare', () => {
 	const d = core.defaults();
 	const effects = (next) => [...core.changeEffect(d, next)].sort();
