@@ -8,7 +8,7 @@ const target = device.createTexture({ size: [80, 80], format: 'rgba8unorm', usag
 
 // One frame of `sim` drawn at scale 2 into an 80 px trail, read back.
 function drawOnce(sim, look) {
-	const renderer = new core.Renderer(device, 'rgba8unorm');
+	const renderer = new core.Renderer(device, 'rgba8unorm', false);
 	renderer.resize([80, 80]);
 	renderer.attach(sim);
 	renderer.setLook({ ...core.defaults(), fade: 1, ...look }, 2);
@@ -21,7 +21,7 @@ function drawOnce(sim, look) {
 const lit = (rgba) => rgba[0] + rgba[1] + rgba[2];
 
 Deno.test('fade: a float trail faded at 0.02 reaches true black', async () => {
-	const renderer = new core.Renderer(device, 'rgba8unorm');
+	const renderer = new core.Renderer(device, 'rgba8unorm', false);
 	await renderer.check();
 	renderer.resize([4, 4]);
 	renderer.setLook({ ...core.defaults(), fade: 0.02 }, 1);
@@ -92,7 +92,7 @@ Deno.test('paint: a shown plant painted frame after frame settles at half its co
 	// The half-float trail rounds each frame's fade, dragging the value down more as the fade shrinks.
 	const cases = [['additive', 0.03, 0.5, 0.015], ['normal', 0.03, 0.6, 0.015], ['normal', 0.2, 0.6, 0.015], ['additive', 0.005, 0.5 * (1 - 0.995 ** 400), 0.04]];
 	for (const [blend, fade, settle, tolerance] of cases) {
-		const renderer = new core.Renderer(device, 'rgba8unorm');
+		const renderer = new core.Renderer(device, 'rgba8unorm', false);
 		renderer.resize([80, 80]);
 		renderer.attach(sim);
 		renderer.setLook({ ...core.defaults(), fade, blend, showPlants: true }, 2);
@@ -104,4 +104,24 @@ Deno.test('paint: a shown plant painted frame after frame settles at half its co
 		const brightest = Math.max(...(await readTexture(device, renderer.trail, renderer.size))(60, 60).slice(0, 3));
 		assertAlmostEquals(brightest, settle, tolerance, `${blend} at fade ${fade}: a plant settled at ${brightest}`);
 	}
+});
+
+Deno.test('present: HDR shows exposure × trail uncapped, only on an HDR display with HDR on', async () => {
+	const shown = async (display, hdr) => {
+		const renderer = new core.Renderer(device, 'rgba16float', display);
+		await renderer.check();
+		renderer.resize([4, 4]);
+		renderer.setLook({ ...core.defaults(), exposure: 1.5, hdr }, 1);
+		const screen = device.createTexture({ size: [4, 4], format: 'rgba16float', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC });
+		const encoder = device.createCommandEncoder();
+		encoder.beginRenderPass({ colorAttachments: [{ view: renderer.trailView, loadOp: 'clear', clearValue: [3, 3, 3, 1], storeOp: 'store' }] }).end();
+		renderer.present(encoder, screen.createView());
+		device.queue.submit([encoder.finish()]);
+		return (await readTexture(device, screen, [4, 4]))(2, 2)[0];
+	};
+	const sdr = 1 - Math.exp(-1.5 * 3);
+	assertAlmostEquals(await shown(true, true), 1.5 * 3, 0.01);
+	assertAlmostEquals(await shown(true, false), sdr, 0.01);
+	assertAlmostEquals(await shown(false, true), sdr, 0.01);
+	assertEquals(core.defaults().hdr, true);
 });

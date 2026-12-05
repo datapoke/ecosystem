@@ -120,6 +120,9 @@ try {
 	check(await value('model') === 'e=m*a', 'reset keeps the running model');
 	check(await value('predatorCap') === '100000', 'reset restores the default capacity');
 	check(await value('foodHueOffset') === '120' && await value('roam') === 'wander', 'reset restores food hue offset 120 and wander roaming');
+	await tick('hdr');
+	check(!(await page(`document.getElementById('hdr').checked`)), 'HDR switches off');
+	await tick('hdr');
 	const numbers = () => page(`Object.fromEntries([...document.querySelectorAll('#settings input[type=number]')].map((i) => [i.id, Number(i.value)]))`);
 	const locked = (id) => page(`document.getElementById('${id}Lock').ariaPressed === 'true'`);
 	check(await locked('radius') && await locked('startSize') && await locked('animalBiteShare') && await locked('plantSpread')

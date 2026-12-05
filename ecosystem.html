@@ -201,7 +201,7 @@ export const DEATH = layout('Death', [
 export const RENDER = layout('Render', [
 	['scale', 'f32'], ['fade', 'f32'], ['speed_width', 'f32'], ['exposure', 'f32'],
 	['stroke', 'u32'], ['colour', 'u32'], ['marks', 'u32'], ['plant_alpha', 'f32'],
-	['hue_shift', 'f32'],
+	['hue_shift', 'f32'], ['hdr', 'u32'],
 ]);
 
 // ---------------------------------------------------------------- settings
@@ -315,6 +315,7 @@ export const SETTINGS = [
 	{ id: 'colour', group: 'Rendering', label: 'Colour', def: 'hunger', options: Object.keys(COLOURS) },
 	{ id: 'hueShift', group: 'Rendering', label: 'Hue shift (°)', def: 0, min: 0, max: 359, step: 1, breed: [0, 359], dial: true },
 	{ id: 'exposure', group: 'Rendering', label: 'Exposure', def: 1.2, min: 0, step: 0.1, breed: [0.1, 2] },
+	{ id: 'hdr', group: 'Rendering', label: 'HDR', def: true },
 	{ id: 'showPlants', group: 'Rendering', label: 'Show plants', def: true },
 	{ id: 'markKills', group: 'Rendering', label: 'Mark kills', def: false },
 	{ id: 'markStarvation', group: 'Rendering', label: 'Mark starvation', def: false },
@@ -547,6 +548,7 @@ const PERSIST_EVERY = 60_000;
 
 /** Where the page remembers the model last used. */
 const MODEL_KEY = 'ecosystem.model';
+
 
 /** Where `model` keeps its run (in IndexedDB), its breeding and its presets (in localStorage). */
 export const storageKeys = (model) => ({ run: model, breeding: `ecosystem.breeding.${model}`, presets: `ecosystem.presets.${model}` });
@@ -1909,11 +1911,13 @@ const PRESENT = FULL + `
 @fragment
 fn present(@builtin(position) p: vec4f) -> @location(0) vec4f {
   let c = textureLoad(trail, vec2i(p.xy), 0).rgb;
-  return vec4f(1.0 - exp(-look.exposure * c), 1.0);
+  let e = look.exposure * c;
+  return vec4f(select(1.0 - exp(-e), e, look.hdr != 0u), 1.0);
 }
 `;
 
 const TRAIL = 'rgba16float';
+
 const BLENDS = {
 	normal: {
 		color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha' },
@@ -1951,10 +1955,11 @@ export function canvasSize(cssWidth, cssHeight, dpr, resolution, maxDim) {
 	return [Math.max(1, Math.round(cssWidth * f)), Math.max(1, Math.round(cssHeight * f))];
 }
 
-/** The look uniform from the settings; `scale` is device pixels per world pixel. */
-function lookFor(v, scale) {
+/** The look uniform from the settings; `scale` is device pixels per world pixel, `display` whether the screen shows HDR. */
+function lookFor(v, scale, display) {
 	return {
 		scale, fade: v.fade, speed_width: v.speedWidth, exposure: v.exposure,
+		hdr: v.hdr && display ? 1 : 0,
 		stroke: STROKES[v.stroke],
 		colour: COLOURS[v.colour],
 		marks: (v.markKills ? MARK_KILLS : 0) | (v.markStarvation ? MARK_STARVATION : 0) | (v.markBirths ? MARK_BIRTHS : 0),
@@ -1963,8 +1968,10 @@ function lookFor(v, scale) {
 }
 
 export class Renderer {
-	constructor(device, format) {
+	/** `display` is whether the screen shows HDR; after changing it, call setLook. */
+	constructor(device, format, display) {
 		this.device = device;
+		this.display = display;
 		this.modules = new Map();
 		this.pipelines = {};
 		this.codes = {};
@@ -2013,7 +2020,7 @@ export class Renderer {
 	}
 
 	setLook(values, scale) {
-		const look = lookFor(values, scale);
+		const look = lookFor(values, scale, this.display);
 		this.device.queue.writeBuffer(this.look, 0, RENDER.bytes(look));
 		this.blend = values.blend;
 		this.fadeAmount = values.fade;
@@ -2137,6 +2144,10 @@ class App {
 		this.resize();
 		this.restart(snapshot);
 		addEventListener('resize', () => this.resize());
+		dom.hdr.addEventListener('change', (e) => {
+			this.renderer.display = showsHdr(e.target, this.context);
+			this.renderer.setLook(this.values, this.scale);
+		});
 		dom.canvas.addEventListener('click', () => dom.panel.classList.toggle('open'));
 		requestAnimationFrame((time) => this.frame(time));
 	}
@@ -2563,6 +2574,20 @@ class App {
 
 const UNSUPPORTED = 'WebGPU is unavailable in this browser. Firefox enables it on Windows (141+) and Apple Silicon Macs (147+); on Linux, only Firefox Nightly does so far. Chrome and Edge 113+ on Windows and macOS, and Safari 26+, also support it.';
 
+/** Configure `context` as a float canvas with extended tone mapping, or as `fallback` where floats are refused; returns the format. */
+export function configureCanvas(context, device, fallback) {
+	try {
+		context.configure({ device, format: 'rgba16float', alphaMode: 'opaque', toneMapping: { mode: 'extended' } });
+		return 'rgba16float';
+	} catch {
+		context.configure({ device, format: fallback, alphaMode: 'opaque' });
+		return fallback;
+	}
+}
+
+/** Whether the screen is HDR and the canvas took extended tone mapping; without it, values past 1 clip. */
+const showsHdr = (media, context) => media.matches && context.getConfiguration?.()?.toneMapping?.mode === 'extended';
+
 async function start(dom) {
 	const fail = (message, reload = false) => {
 		dom.overlay.querySelector('pre').textContent = message;
@@ -2576,11 +2601,10 @@ async function start(dom) {
 		const device = await adapter.requestDevice();
 		device.addEventListener('uncapturederror', (e) => fail(`WebGPU error: ${e.error.message}`));
 		device.lost.then((info) => fail(`The GPU device was lost: ${info.message || info.reason}`, true));
-		const format = navigator.gpu.getPreferredCanvasFormat();
 		const context = dom.canvas.getContext('webgpu');
-		context.configure({ device, format, alphaMode: 'opaque' });
+		const format = configureCanvas(context, device, navigator.gpu.getPreferredCanvasFormat());
 		const sim = new Sim(device);
-		const renderer = new Renderer(device, format);
+		const renderer = new Renderer(device, format, showsHdr(dom.hdr, context));
 		await sim.check();
 		await renderer.check();
 		const db = openSnapshots(dom.database);
@@ -2599,6 +2623,7 @@ if (globalThis.document) {
 	start({
 		canvas: $('ecosystem'), panel: $('panel'), form: $('settings'), readout: $('readout'),
 		reset: $('reset'), restart: $('restart'), resetBreeding: $('resetBreeding'), overlay: $('overlay'), storage: () => localStorage, database: () => indexedDB,
+		hdr: matchMedia('(dynamic-range: high)'),
 	});
 }
 </script>

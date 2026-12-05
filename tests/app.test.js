@@ -29,3 +29,19 @@ Deno.test('frame rate: frames drawn per second, recounted each second, zero unti
 	for (const t of at(50, 6020, 50)) rate.tick(t);
 	assertEquals(rate.fps, 50);
 });
+
+Deno.test('canvas: a float canvas with extended tone mapping, or the preferred format where floats are refused', () => {
+	const canvas = (refuseFloat) => ({
+		configured: [],
+		configure(c) {
+			if (refuseFloat && c.format === 'rgba16float') throw new TypeError('rgba16float is not yet supported');
+			this.configured.push(c);
+		},
+	});
+	const hdr = canvas(false);
+	assertEquals(core.configureCanvas(hdr, device, 'bgra8unorm'), 'rgba16float');
+	assertEquals(hdr.configured, [{ device, format: 'rgba16float', alphaMode: 'opaque', toneMapping: { mode: 'extended' } }]);
+	const sdr = canvas(true);
+	assertEquals(core.configureCanvas(sdr, device, 'bgra8unorm'), 'bgra8unorm');
+	assertEquals(sdr.configured, [{ device, format: 'bgra8unorm', alphaMode: 'opaque' }]);
+});
