@@ -16,17 +16,14 @@ const inBounds = (v) => NUMERIC.filter((g) => core.inModel(g, v.model ?? core.de
 	.every(({ id, breed: [lo, hi] }) => v[id] >= lo && v[id] <= hi);
 const unlocking = (unlocked, extra = {}) => ({ ...core.defaults(), unlocked, ...extra });
 
-Deno.test('genes: every setting but the breed flag; every plant, animal and predator setting starts unlocked', () => {
+Deno.test('genes: every setting but the breed flag; the classic consumer settings and eleven predator ones start unlocked', () => {
 	assertEquals(ALL, core.SETTINGS.map((s) => s.id).filter((id) => id !== 'breed'));
-	const suffixes = ['MaxAge', 'MoveEnergy', 'StartEnergy', 'Bite', 'MaxEnergy', 'Repro', 'Speed', 'TurnRadius',
-		'Capacity', 'StartShare', 'BiteShare', 'ReproShare', 'FullMass', 'Thrust', 'Drag', 'RoamShare', 'WorkCost', 'RestCost',
-		'HueMutation', 'HueTolerance', 'DietHue', 'SizeMutation', 'DietSize', 'Range'];
-	const plants = ['MaxAge', 'AgeJitter', 'Growth', 'MateSize', 'Spread', 'Scatter', 'HueMutation', 'HueTolerance', 'SizeMutation', 'SizeTolerance']
-		.map((s) => 'plant' + s);
-	const expected = [...plants, ...CONSUMERS.flatMap((p) => suffixes.map((s) => p + s)), 'animalFear', 'predatorChase'];
+	const classic = ['MoveEnergy', 'StartEnergy', 'Bite', 'MaxEnergy', 'Repro', 'Speed', 'TurnRadius'];
+	const predator = ['MaxAge', ...classic, 'Capacity', 'StartShare', 'BiteShare', 'ReproShare', 'WorkCost', 'RestCost',
+		'HueTolerance', 'SizeMutation', 'DietSize', 'Range'];
+	const expected = [...classic.map((s) => 'animal' + s), ...predator.map((s) => 'predator' + s)];
 	assertEquals(core.defaults().unlocked, expected);
 	// Breeding reads only the running model's genes.
-	const classic = ['MoveEnergy', 'StartEnergy', 'Bite', 'MaxEnergy', 'Repro', 'Speed', 'TurnRadius'];
 	const notIn = (own) => (id) => !CONSUMERS.some((p) => own.some((s) => id === p + s));
 	assertEquals(Object.keys(core.genome({ ...core.defaults(), radius: 41 })), expected.filter(notIn(classic)));
 	const momentum = ['Capacity', 'StartShare', 'BiteShare', 'ReproShare', 'FullMass', 'Thrust', 'Drag', 'RoamShare', 'WorkCost', 'RestCost'];
@@ -44,10 +41,10 @@ Deno.test('genes: every number has breeding bounds inside its own limits, holdin
 });
 
 Deno.test('repair: out-of-range genes come back in bounds with start + bite < repro, a share within its breeding bound', () => {
-	const v = core.repair({
-		...core.defaults(), animalStartShare: 0.4, animalBiteShare: 0.5, animalReproShare: 0.6,
+	const v = core.repair(unlocking(ALL, {
+		animalStartShare: 0.4, animalBiteShare: 0.5, animalReproShare: 0.6,
 		animalRestCost: 0.0001, predatorRestCost: 0.0712, predatorWorkCost: 12, predatorMaxAge: 12000, predatorReproShare: 1.3, radius: 37,
-	});
+	}));
 	assert(inBounds(v) && invariant(v), JSON.stringify(v));
 	assertEquals(v.animalRestCost, 0.001);
 	assertEquals(v.predatorRestCost, 0.071);
@@ -102,10 +99,10 @@ Deno.test('breeder: an empty pool returns the current settings', () => {
 
 Deno.test('breeder: keeps the best eight genomes, best first, and the longest run ever', () => {
 	const b = new core.Breeder(undefined, lcg(3));
-	for (let k = 0; k < 12; k++) b.record({ ...core.defaults(), animalBiteShare: (60 + k) / 200 }, run(10000 * (k + 1)));
+	for (let k = 0; k < 12; k++) b.record(unlocking(['animalBiteShare'], { animalBiteShare: (60 + k) / 200 }), run(10000 * (k + 1)));
 	assertEquals(b.pool.map((e) => e.genome.animalBiteShare), [71, 70, 69, 68, 67, 66, 65, 64].map((x) => x / 200));
 	assertEquals(b.best, 120000);
-	b.record({ ...core.defaults(), animalBiteShare: 0.25 }, run(130000, 0.5));
+	b.record(unlocking(['animalBiteShare'], { animalBiteShare: 0.25 }), run(130000, 0.5));
 	assertEquals(b.best, 130000);
 });
 
@@ -121,7 +118,7 @@ Deno.test('breeder: runs of one genome merge, whatever the non-gene settings wer
 
 Deno.test('breeder: every third run replays the least-run top genome; the others are repaired children', () => {
 	const b = new core.Breeder(undefined, lcg(9));
-	const base = { ...core.defaults(), radius: 41 };
+	const base = unlocking([...core.defaults().unlocked, 'animalBiteShare'], { radius: 41 });
 	b.record({ ...base, animalBiteShare: 0.27 }, run(50000));
 	b.record({ ...base, animalBiteShare: 0.27 }, run(50000));
 	b.record({ ...base, animalBiteShare: 0.29 }, run(40000));
@@ -220,11 +217,11 @@ Deno.test('breeder: a bred run changes only the unlocked settings, whole numbers
 
 Deno.test('breeder: a replay of a genome bred under other locks leaves the locked settings alone', () => {
 	const b = new core.Breeder(undefined, lcg(31));
-	b.record(unlocking(ALL, { radius: 200, animalBiteShare: 0.27 }), run(90000));
+	b.record(unlocking(ALL, { radius: 200, animalBiteShare: 0.25 }), run(90000));
 	const v = unlocking(['animalBiteShare'], { radius: 55 });
 	const picks = [b.next(v), b.next(v), b.next(v)];
 	assertEquals(picks.map((p) => p.radius), [55, 55, 55]);
-	assertEquals(picks[2].animalBiteShare, 0.27);
+	assertEquals(picks[2].animalBiteShare, 0.25);
 });
 
 Deno.test('repair: a locked energy share holds, and the unlocked ones give way to keep start + bite < repro', () => {

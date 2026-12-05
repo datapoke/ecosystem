@@ -61,7 +61,7 @@ try {
 	await sleep(4000);
 	check(await page(`document.getElementById('overlay').hidden`), 'no error overlay, even with a breeding state saved under another gene list');
 	check(await page(`(() => { const b = JSON.parse(localStorage.getItem('ecosystem.breeding.e=m*a'));
-		return b === null || (Array.isArray(b.genes) && !JSON.stringify(b).includes('"animalBite"')); })()`), 'the stale breeding state is discarded');
+		return b === null || (Array.isArray(b.genes) && !b.breeder.pool.some((e) => 'animalBite' in e.genome)); })()`), 'the stale breeding state is discarded');
 	check(/Cycles: [1-9]/.test(await readout()), `frames run: ${JSON.stringify(await readout())}`);
 	check(/FPS: [1-9]/.test(await readout()), `the readout shows frames per second: ${JSON.stringify(await readout())}`);
 	const snapshotFrame = () => page(`new Promise((done) => {
@@ -76,8 +76,8 @@ try {
 	for (let k = 0; k < 140 && !frameSaved; k++) await sleep(1000), frameSaved = await snapshotFrame();
 	check(frameSaved > 0, `the simulation is saved a minute into a run: frame ${frameSaved}`);
 	await send('Page.reload');
-	await sleep(3000);
-	const resumed = Number((await readout()).match(/Cycles: (\d+)/)?.[1]);
+	let resumed = NaN;
+	for (let k = 0; k < 20 && Number.isNaN(resumed); k++) await sleep(500), resumed = Number((await readout()).match(/Cycles: (\d+)/)?.[1]);
 	check(resumed >= frameSaved, `a reload resumes the saved simulation: saved at frame ${frameSaved}, now at ${resumed}`);
 	await page(`document.getElementById('ecosystem').click()`);
 	check(await page(`document.getElementById('panel').classList.contains('open')`), 'a click opens the panel');
@@ -122,11 +122,11 @@ try {
 	check(await value('foodHueOffset') === '120' && await value('roam') === 'wander', 'reset restores food hue offset 120 and wander roaming');
 	const numbers = () => page(`Object.fromEntries([...document.querySelectorAll('#settings input[type=number]')].map((i) => [i.id, Number(i.value)]))`);
 	const locked = (id) => page(`document.getElementById('${id}Lock').ariaPressed === 'true'`);
-	check(await locked('radius') && await locked('startSize') && !(await locked('animalBiteShare')) && !(await locked('plantSpread'))
-		&& !(await page(`!!document.getElementById('breedLock')`)),
-		'bred and new plant settings start unlocked, the rest locked, and the breed flag has no lock');
-	await page(`document.getElementById('animalMaxAgeLock').click()`);
-	check(await locked('animalMaxAge'), 'a lock toggles');
+	check(await locked('radius') && await locked('startSize') && await locked('animalBiteShare') && await locked('plantSpread')
+		&& !(await locked('predatorBiteShare')) && !(await page(`!!document.getElementById('breedLock')`)),
+		'only the bred predator settings start unlocked, and the breed flag has no lock');
+	await page(`document.getElementById('plantMaxAgeLock').click()`);
+	check(!(await locked('plantMaxAge')), 'a lock toggles');
 	// A real mouse: the max-age locks of plants, animals and predators share a row.
 	const centre = (id) => page(`(() => {
 		const r = document.getElementById('${id}').getBoundingClientRect();
@@ -155,8 +155,10 @@ try {
 	await drag(['animalMaxAge']);
 	check(await states() === '[false,true,false]', 'a click toggles one lock once');
 	await page(`document.getElementById('panel').classList.toggle('open', ${wasOpen})`);
+	check(await page(`document.getElementById('breed').checked`), 'breeding starts on');
+	// Two short-lived animals end the run soon.
+	await set('animalMaxAge', 200);
 	const before = await numbers();
-	await tick('breed');
 	await set('animalCap', 2);
 	let v = await numbers();
 	const bred = () => Object.keys(before).some((id) => id !== 'animalCap' && v[id] !== before[id]);
@@ -180,9 +182,8 @@ try {
 		&& !wiped.unlocked.includes('animalMaxAge') && await page(`document.getElementById('breed').checked`),
 		`reset breeding empties the record and keeps the breed flag and locks: ${JSON.stringify(wiped).slice(0, 200)}`);
 	await page(`document.getElementById('reset').click()`);
-	check(await stored() === null && !(await page(`document.getElementById('breed').checked`)), 'reset clears breeding');
-	check(!(await locked('animalMaxAge')), 'reset restores the default locks');
-	await tick('breed');
+	check(await stored() === null && await page(`document.getElementById('breed').checked`), 'reset clears breeding and leaves it on');
+	check(await locked('plantMaxAge') && !(await locked('predatorMaxAge')), 'reset restores the default locks');
 	const kept = await numbers();
 	await page(`document.getElementById('restart').click()`);
 	const spawned = await numbers();
@@ -210,20 +211,20 @@ try {
 	check(await value('radius') === '128' && await value('presetName') === 'Default' && await page(`document.getElementById('presetMenu').hidden`),
 		'choosing a built-in preset applies it, names it and closes the menu');
 	await set('radius', 77);
-	await set('animalMaxAge', 157);
+	await set('predatorMaxAge', 157);
 	await page(`document.getElementById('presetName').value = 'Smoke test'`);
 	await click('presetSave');
 	await send('Page.reload');
 	await sleep(3000);
 	check((await options()).includes('Smoke test'), 'a saved preset survives a reload');
 	await choose('Smoke test');
-	check(await value('radius') === '77' && await value('animalMaxAge') === '157', 'a saved preset applies every setting it saved');
-	// The radius is locked by default and the max age unlocked.
+	check(await value('radius') === '77' && await value('predatorMaxAge') === '157', 'a saved preset applies every setting it saved');
+	// The radius is locked by default and the predators' max age unlocked.
 	await set('radius', 61);
-	await set('animalMaxAge', 158);
+	await set('predatorMaxAge', 158);
 	await page(`document.getElementById('presetLocked').click()`);
 	await choose('Smoke test');
-	check(await value('radius') === '61' && await value('animalMaxAge') === '157', 'unticked, a preset leaves locked settings alone');
+	check(await value('radius') === '61' && await value('predatorMaxAge') === '157', 'unticked, a preset leaves locked settings alone');
 	await click('radiusLock');
 	await choose('Smoke test');
 	check(await value('radius') === '77' && !(await locked('radius')), 'unticked, a preset keeps the current locks');
