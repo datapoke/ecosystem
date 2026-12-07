@@ -84,20 +84,22 @@ Deno.test('paint: crossing an edge with speed → width draws no screen-sized di
 	assertEquals(lit(at(60, 60)), 0);
 });
 
-Deno.test('paint: speed → width shrinks a moving stroke below 1 and grows it above, by its power of the distance moved', async () => {
-	// Size 3 at scale 2, moving 2 px: 2 → radius 24 px, 1 → 6 px, 0.5 → 1.5 px; standing still, 6 px.
-	const radiusAt = async (prev, speedScale) => {
-		const animal = { pos: [20, 10], prev, size: 3, max_size: 3, hue: 80, energy: 40, max_age: 1e6 };
-		const sim = await simWith(core, device, { plantCap: 4, animalCap: 2, predatorCap: 2, radius: 13 }, [[], [animal], []], [40, 40]);
+Deno.test('paint: speed → width is the size a stroke reaches at full speed, from body size at rest', async () => {
+	// Size 3 at scale 2 is a 6 px radius. e=m*a's full speed is thrust ÷ drag, 2 px here; classic's, each one's own.
+	const radiusAt = async (prev, speedScale, values = {}, vel = [0, 0]) => {
+		const animal = { pos: [20, 10], prev, vel, size: 3, max_size: 3, hue: 80, energy: 40, max_age: 1e6 };
+		const sim = await simWith(core, device, { plantCap: 4, animalCap: 2, predatorCap: 2, radius: 13, animalThrust: 1, animalDrag: 0.5, ...values },
+			[[], [animal], []], [40, 40]);
 		await run(device, sim, ['grid']);
 		const at = await drawOnce(sim, { speedScale, colour: 'solid', blend: 'normal' });
-		return [1, 4, 8, 15, 22, 27].map((dy) => lit(at(38, 20 + dy)) > 0);
+		return [1, 4, 8, 11, 15].filter((dy) => lit(at(39, 20 + dy)) > 0).length;
 	};
 	assertEquals(core.defaults().speedScale, 1);
-	assertEquals(await radiusAt([18, 10], 2), [true, true, true, true, true, false]);
-	assertEquals(await radiusAt([18, 10], 1), [true, true, false, false, false, false]);
-	assertEquals(await radiusAt([18, 10], 0.5), [true, false, false, false, false, false]);
-	assertEquals(await radiusAt([20, 10], 0.5), [true, true, false, false, false, false]);
+	assertEquals(await radiusAt([18, 10], 2), 4, 'full speed at 2: twice the size');
+	assertEquals(await radiusAt([19, 10], 2), 3, 'half speed at 2: 1.5 times');
+	assertEquals(await radiusAt([18, 10], 0.5), 1, 'full speed at 0.5: half the size');
+	assertEquals(await radiusAt([20, 10], 2), 2, 'at rest: body size');
+	assertEquals(await radiusAt([18, 10], 2, { model: 'classic' }, [4, 0]), 3, 'classic at half its own speed, at 2: 1.5 times');
 });
 
 Deno.test('paint: a shown plant painted frame after frame settles at half its colour, or 60% without additive blend', async () => {

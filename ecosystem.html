@@ -316,7 +316,7 @@ export const SETTINGS = [
 	{ id: 'resolution', group: 'Rendering', label: 'Resolution', def: 1, apply: 'resize', min: 0.1, max: 1, step: 0.1, breed: [0.1, 1] },
 	{ id: 'fade', group: 'Rendering', label: 'Fade', def: 0.05, min: 0, max: 1, step: 0.001, breed: [0.001, 0.1] },
 	{ id: 'stroke', group: 'Rendering', label: 'Stroke', def: 'segments', options: Object.keys(STROKES) },
-	{ id: 'speedScale', group: 'Rendering', label: 'Speed → width', def: 1, min: 0.1, step: 0.01, breed: [0.25, 4] },
+	{ id: 'speedScale', group: 'Rendering', label: 'Speed → width', def: 1, min: 0, step: 0.01, breed: [0.25, 4] },
 	{ id: 'blend', group: 'Rendering', label: 'Blend', def: 'additive', options: ['normal', 'additive'] },
 	{ id: 'colour', group: 'Rendering', label: 'Colour', def: 'hunger', options: Object.keys(COLOURS) },
 	{ id: 'hueShift', group: 'Rendering', label: 'Hue shift (°)', def: 0, min: 0, max: 359, step: 1, breed: [0, 359], dial: true },
@@ -1852,6 +1852,13 @@ fn org_color(o: Org, s: u32) -> vec4f {
   return vec4f(hsl(o.hue + look.hue_shift, sat, 0.2 + 0.4 * e), 0.75);
 }
 
+// A consumer's full speed: classic, its own base speed; e=m*a, its species' thrust ÷ drag.
+fn full_speed(s: u32, o: Org) -> f32 {
+  if (params.model == CLASSIC) { return length(o.vel); }
+  let sp = params.species[s];
+  return sp.thrust * params.screen_factor / sp.drag;
+}
+
 @vertex
 fn stroke(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> V {
   let o = orgs[i];
@@ -1861,7 +1868,8 @@ fn stroke(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> V {
   let b = o.pos * look.scale;
   var a = b;
   if (look.stroke == ${STROKES.segments}u && s != 0u) { a = b - d * look.scale; }
-  let w = o.size * pow(look.speed_scale, length(d)) * look.scale;
+  let pace = select(clamp(length(d) / full_speed(s, o), 0.0, 1.0), 0.0, s == 0u || length(d) == 0.0);
+  let w = o.size * mix(1.0, look.speed_scale, pace) * look.scale;
   return quad(a, b, w, v, org_color(o, s), 0.0);
 }
 `;
