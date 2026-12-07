@@ -79,9 +79,25 @@ Deno.test('paint: crossing an edge with speed → width draws no screen-sized di
 	const animal = { pos: [1, 10], prev: [39, 10], size: 3, max_size: 3, hue: 80, energy: 40, max_age: 1e6 };
 	const sim = await simWith(core, device, { plantCap: 4, animalCap: 2, predatorCap: 2, radius: 13 }, [[], [animal], []], world);
 	await run(device, sim, ['grid']);
-	const at = await drawOnce(sim, { speedWidth: 0.5 });
+	const at = await drawOnce(sim, { speedScale: 2 });
 	assert(lit(at(2, 20)) > 0, 'animal not painted');
 	assertEquals(lit(at(60, 60)), 0);
+});
+
+Deno.test('paint: speed → width shrinks a moving stroke below 1 and grows it above, by its power of the distance moved', async () => {
+	// Size 3 at scale 2, moving 2 px: 2 → radius 24 px, 1 → 6 px, 0.5 → 1.5 px; standing still, 6 px.
+	const radiusAt = async (prev, speedScale) => {
+		const animal = { pos: [20, 10], prev, size: 3, max_size: 3, hue: 80, energy: 40, max_age: 1e6 };
+		const sim = await simWith(core, device, { plantCap: 4, animalCap: 2, predatorCap: 2, radius: 13 }, [[], [animal], []], [40, 40]);
+		await run(device, sim, ['grid']);
+		const at = await drawOnce(sim, { speedScale, colour: 'solid', blend: 'normal' });
+		return [1, 4, 8, 15, 22, 27].map((dy) => lit(at(38, 20 + dy)) > 0);
+	};
+	assertEquals(core.defaults().speedScale, 1);
+	assertEquals(await radiusAt([18, 10], 2), [true, true, true, true, true, false]);
+	assertEquals(await radiusAt([18, 10], 1), [true, true, false, false, false, false]);
+	assertEquals(await radiusAt([18, 10], 0.5), [true, false, false, false, false, false]);
+	assertEquals(await radiusAt([20, 10], 0.5), [true, true, false, false, false, false]);
 });
 
 Deno.test('paint: a shown plant painted frame after frame settles at half its colour, or 60% without additive blend', async () => {

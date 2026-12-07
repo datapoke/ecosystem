@@ -203,7 +203,7 @@ export const DEATH = layout('Death', [
 ]);
 
 export const RENDER = layout('Render', [
-	['scale', 'f32'], ['fade', 'f32'], ['speed_width', 'f32'], ['exposure', 'f32'],
+	['scale', 'f32'], ['fade', 'f32'], ['speed_scale', 'f32'], ['exposure', 'f32'],
 	['stroke', 'u32'], ['colour', 'u32'], ['marks', 'u32'], ['plant_alpha', 'f32'],
 	['hue_shift', 'f32'], ['hdr', 'u32'],
 ]);
@@ -316,7 +316,7 @@ export const SETTINGS = [
 	{ id: 'resolution', group: 'Rendering', label: 'Resolution', def: 1, apply: 'resize', min: 0.1, max: 1, step: 0.1, breed: [0.1, 1] },
 	{ id: 'fade', group: 'Rendering', label: 'Fade', def: 0.05, min: 0, max: 1, step: 0.001, breed: [0.001, 0.1] },
 	{ id: 'stroke', group: 'Rendering', label: 'Stroke', def: 'segments', options: Object.keys(STROKES) },
-	{ id: 'speedWidth', group: 'Rendering', label: 'Speed → width', def: 0, min: 0, step: 0.01, breed: [0, 5] },
+	{ id: 'speedScale', group: 'Rendering', label: 'Speed → width', def: 1, min: 0.1, step: 0.01, breed: [0.25, 4] },
 	{ id: 'blend', group: 'Rendering', label: 'Blend', def: 'additive', options: ['normal', 'additive'] },
 	{ id: 'colour', group: 'Rendering', label: 'Colour', def: 'hunger', options: Object.keys(COLOURS) },
 	{ id: 'hueShift', group: 'Rendering', label: 'Hue shift (°)', def: 0, min: 0, max: 359, step: 1, breed: [0, 359], dial: true },
@@ -1861,7 +1861,7 @@ fn stroke(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> V {
   let b = o.pos * look.scale;
   var a = b;
   if (look.stroke == ${STROKES.segments}u && s != 0u) { a = b - d * look.scale; }
-  let w = o.size * (1.0 + look.speed_width * length(d)) * look.scale;
+  let w = o.size * pow(look.speed_scale, length(d)) * look.scale;
   return quad(a, b, w, v, org_color(o, s), 0.0);
 }
 `;
@@ -1964,7 +1964,7 @@ export function canvasSize(cssWidth, cssHeight, dpr, resolution, maxDim) {
 /** The look uniform from the settings; `scale` is device pixels per world pixel, `display` whether the screen shows HDR. */
 function lookFor(v, scale, display) {
 	return {
-		scale, fade: v.fade, speed_width: v.speedWidth, exposure: v.exposure,
+		scale, fade: v.fade, speed_scale: v.speedScale, exposure: v.exposure,
 		hdr: v.hdr && display ? 1 : 0,
 		stroke: STROKES[v.stroke],
 		colour: COLOURS[v.colour],
