@@ -88,3 +88,14 @@ Deno.test('worldSize: every viewport gets a world of 3840 × 2160 in area, in th
 	assertAlmostEquals(w / h, 1440 / 900, 1e-12);
 	assertEquals(core.worldSize(0, 0).every((d) => d >= 1), true);
 });
+
+Deno.test('defaults: 20,000 of each species on a touch-first device, 100,000 elsewhere', async () => {
+	const caps = (d) => [d.plantCap, d.animalCap, d.predatorCap];
+	assertEquals(caps(core.defaults()), [100000, 100000, 100000]);
+	globalThis.matchMedia = (query) => ({ matches: query === '(pointer: coarse)' });
+	try {
+		assertEquals(caps((await loadCore('coarse')).defaults()), [20000, 20000, 20000]);
+	} finally {
+		delete globalThis.matchMedia;
+	}
+});

@@ -259,6 +259,13 @@ try {
 	await mouse('mousePressed', [x, y], 1);
 	await mouse('mouseReleased', [x, y], 0);
 	check(!(await page(`document.getElementById('panel').classList.contains('open')`)), 'the close button closes the panel');
+	await send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
+	await send('Page.reload');
+	await sleep(3000);
+	await page(`document.getElementById('reset').click()`);
+	check(await page(`['plantCap', 'animalCap', 'predatorCap'].map((id) => document.getElementById(id).value).join()`) === '20000,20000,20000',
+		'on a touch screen, reset starts 20,000 of each species');
+	await send('Emulation.setTouchEmulationEnabled', { enabled: false });
 	await send('Emulation.clearDeviceMetricsOverride');
 	check(errors.length === 0, `no exceptions ${errors.join('\n')}`);
 	const shot = await send('Page.captureScreenshot', { format: 'png' });

@@ -212,6 +212,8 @@ export const RENDER = layout('Render', [
 
 /** Per species, so all three fit one 128 MiB storage binding and one dispatch. */
 const CAPACITY_MAX = Math.floor(2 ** 27 / (3 * ORG.size));
+/** Each species' default capacity: a touch-first device, a phone or tablet, starts with fewer. */
+const CAPACITY_DEFAULT = globalThis.matchMedia?.('(pointer: coarse)').matches ? 20000 : 100000;
 
 /** Shader encodings of the stroke and colour options. */
 const STROKES = { dots: 0, segments: 1 };
@@ -284,9 +286,9 @@ const consumer = ({ prefix, group }, k) => CONSUMER.map(({ suffix, def, breed, u
  * and `unlocked` lets breeding pick it by default.
  */
 export const SETTINGS = [
-	{ id: 'plantCap', group: 'Populations', label: 'Capacity', def: 100000, apply: 'restart', min: 4, max: CAPACITY_MAX, step: 1, breed: [5000, 150000] },
-	{ id: 'animalCap', group: 'Populations', label: 'Capacity', def: 100000, apply: 'restart', min: 2, max: CAPACITY_MAX, step: 1, breed: [5000, 150000] },
-	{ id: 'predatorCap', group: 'Populations', label: 'Capacity', def: 100000, apply: 'restart', min: 2, max: CAPACITY_MAX, step: 1, breed: [5000, 150000] },
+	{ id: 'plantCap', group: 'Populations', label: 'Capacity', def: CAPACITY_DEFAULT, apply: 'restart', min: 4, max: CAPACITY_MAX, step: 1, breed: [5000, 150000] },
+	{ id: 'animalCap', group: 'Populations', label: 'Capacity', def: CAPACITY_DEFAULT, apply: 'restart', min: 2, max: CAPACITY_MAX, step: 1, breed: [5000, 150000] },
+	{ id: 'predatorCap', group: 'Populations', label: 'Capacity', def: CAPACITY_DEFAULT, apply: 'restart', min: 2, max: CAPACITY_MAX, step: 1, breed: [5000, 150000] },
 	{ id: 'radius', group: 'Behaviour', label: 'Sensing radius (px)', def: 128, min: 8, breed: [32, 256] },
 	{ id: 'searchBudget', group: 'Behaviour', label: 'Search budget (candidates)', def: 64, min: 1, step: 1, breed: [16, 256] },
 	{ id: 'claimCrowd', group: 'Behaviour', label: 'Claim below (candidates)', def: 16, min: 0, step: 1, breed: [1, 64] },
