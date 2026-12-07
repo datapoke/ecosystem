@@ -27,9 +27,12 @@ const animal = (pos, extra = {}) => ({
 const TOP = SETTINGS.animalThrust / SETTINGS.animalDrag;
 // An animal's mass: lean mass size², plus (full − 1) × lean mass for each max energy it holds.
 const massOf = ({ size, energy }) => size * size + (SETTINGS.animalFullMass - 1) * energy / SETTINGS.animalCapacity;
-// One frame of steering along a line, from speed `v` toward `want`, under the force limit and implicit drag.
-const steer = (m, v, want) => {
-	const { animalThrust: thrust, animalDrag: drag } = SETTINGS;
+// Thrust and drag grow with lean mass, so a body's strength is its size².
+const leanOf = ({ size }) => size * size;
+// One frame of steering a body along a line, from speed `v` toward `want`, under the force limit and implicit drag.
+const steer = (body, v, want) => {
+	const [m, lean] = [massOf(body), leanOf(body)];
+	const [thrust, drag] = [SETTINGS.animalThrust * lean, SETTINGS.animalDrag * lean];
 	const f = Math.max(-thrust, Math.min(thrust, m * (want - v) + drag * want));
 	return (v + f / m) / (1 + drag / m);
 };
@@ -179,7 +182,7 @@ const pace = async (animals, predators = [], own = {}, settings = {}) => {
 
 Deno.test('speed: a fleeing animal drives toward its top speed, however fed', async () => {
 	const fled = await pace([], [animal([120, 100], { hue: 230 })]);
-	assertAlmostEquals(Math.hypot(...fled.vel), steer(massOf(FED), 0, TOP), 1e-6);
+	assertAlmostEquals(Math.hypot(...fled.vel), steer(FED, 0, TOP), 1e-6);
 	assert(offAway(heading(fled.vel)) <= core.FLEE_JINK + 1e-4, `${fled.vel}`);
 });
 
@@ -187,13 +190,13 @@ Deno.test('fear: between retargets an animal holds its flee heading at top speed
 	// Mid-interval (age 5), fed, no predator anywhere: only the held direction moves it.
 	const held = await pace([], [], { age: 5, flee: [Math.cos(2), Math.sin(2)] });
 	assertAlmostEquals(heading(held.vel), 2, 1e-4);
-	assertAlmostEquals(Math.hypot(...held.vel), steer(massOf(FED), 0, TOP), 1e-6);
+	assertAlmostEquals(Math.hypot(...held.vel), steer(FED, 0, TOP), 1e-6);
 });
 
 Deno.test('speed: a female heads for a male at her top speed until within keeping distance', async () => {
 	// 30 px off, braking would allow √(2 × thrust ÷ m × 30) > top speed, so she drives for top speed.
 	const far = await pace([animal([130, 100], { age: 5, sex: MALE })]);
-	assertAlmostEquals(far.vel[0], steer(massOf(FED), 0, TOP), 1e-6);
+	assertAlmostEquals(far.vel[0], steer(FED, 0, TOP), 1e-6);
 	// Within keeping distance she takes his velocity, and he stands still.
 	assertEquals((await pace([animal([100 + core.KEEP - 1, 100], { age: 5, sex: MALE })])).vel, [0, 0]);
 });
@@ -217,10 +220,10 @@ Deno.test('energy: braking costs work too', async () => {
 	// A fed female moving east at 0.3 beside a still male wants his velocity, zero, and brakes at full thrust.
 	const him = animal([100 + core.KEEP - 1, 100], { age: 5, sex: MALE });
 	const after = await pace([him], [], { vel: [0.3, 0] }, { animalWorkCost: 2 });
-	const v = steer(massOf(FED), 0.3, 0);
+	const v = steer(FED, 0.3, 0);
 	assertAlmostEquals(after.vel[0], v, 1e-6);
 	// Work is the force times the mean speed over the frame.
-	assertAlmostEquals(FED.energy - after.energy, 2 * SETTINGS.animalThrust * (0.3 + v) / 2, 1e-5);
+	assertAlmostEquals(FED.energy - after.energy, 2 * SETTINGS.animalThrust * leanOf(FED) * (0.3 + v) / 2, 1e-5);
 	// Light and strong, a size-1 female stops dead in one frame; the stop still costs its force × mean speed.
 	const light = { size: 1, max_size: 1, energy: 15 };
 	const lightHim = animal([100 + core.KEEP - 1, 100], { ...light, age: 5, sex: MALE });
@@ -350,11 +353,12 @@ Deno.test('momentum: a heavier consumer of the same size gains speed more slowly
 });
 
 Deno.test('momentum: top speed under steady thrust is thrust ÷ drag, whatever the mass', async () => {
-	// Size 0.5 keeps mass under 0.75, so 19 frames of a held flee settle to within 1e-3.
+	// Light and heavy for their strength (mass 1.05 and 2.97 lean masses); drag 5 settles both within 19 frames of a held flee.
 	const half = { size: 0.5, max_size: 0.5 };
-	const sim = await simWith(core, device, SETTINGS, [[], [held([50, 100], { ...half, energy: 0.1 }), held([250, 100], { ...half, energy: 4 })], []]);
+	const strong = { ...SETTINGS, animalThrust: 3, animalDrag: 5 };
+	const sim = await simWith(core, device, strong, [[], [held([50, 100], { ...half, energy: 0.1 }), held([250, 100], { ...half, energy: 4 })], []]);
 	await run(device, sim, ['grid', 'animals'], 19);
-	for (const o of (await readOrgs(core, device, sim)).slice(40, 42)) assertAlmostEquals(Math.hypot(...o.vel), TOP, 1e-3);
+	for (const o of (await readOrgs(core, device, sim)).slice(40, 42)) assertAlmostEquals(Math.hypot(...o.vel), 3 / 5, 1e-3);
 });
 
 Deno.test('momentum: a hunter runs onto a plant and eats it without slowing to a stop, from any heading, light or heavy', async () => {
@@ -425,9 +429,9 @@ Deno.test('energy: a consumer with no thrust spends rest cost × mass; one accel
 		await run(device, sim, ['grid', 'animals']);
 		return 100 - (await readOrgs(core, device, sim))[40].energy;
 	};
-	const m = massOf({ size: 4, energy: 100 });
-	assertAlmostEquals(await spent(0), 0.01 * m, 1e-5);
-	assertAlmostEquals(await spent(0.3), 0.01 * m + 2 * 0.3 * steer(m, 0, TOP) / 2, 1e-5);
+	const body = { size: 4, energy: 100 };
+	assertAlmostEquals(await spent(0), 0.01 * massOf(body), 1e-5);
+	assertAlmostEquals(await spent(0.3), 0.01 * massOf(body) + 2 * 0.3 * leanOf(body) * steer(body, 0, TOP) / 2, 1e-5);
 });
 
 Deno.test('momentum: no behaviour applies more steering force than thrust', async () => {
@@ -448,9 +452,9 @@ Deno.test('momentum: no behaviour applies more steering force than thrust', asyn
 			for (const [k, a] of after.entries()) {
 				const b = before[k];
 				if (!a.alive || !b.alive || a.gen !== b.gen) continue;
-				const m = massOf(b);
-				const force = [0, 1].map((i) => m * (a.vel[i] - b.vel[i]) + SETTINGS.animalDrag * a.vel[i]);
-				assert(Math.hypot(...force) <= SETTINGS.animalThrust + 1e-4, `${roam}, animal ${k}, frame ${frame}: ${Math.hypot(...force)}`);
+				const [m, lean] = [massOf(b), leanOf(b)];
+				const force = [0, 1].map((i) => m * (a.vel[i] - b.vel[i]) + SETTINGS.animalDrag * lean * a.vel[i]);
+				assert(Math.hypot(...force) <= SETTINGS.animalThrust * lean + 1e-4, `${roam}, animal ${k}, frame ${frame}: ${Math.hypot(...force)}`);
 			}
 			before = after;
 		}

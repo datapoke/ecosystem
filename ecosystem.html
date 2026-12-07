@@ -187,6 +187,7 @@ export const PARAMS = layout('Params', [
 	['radius', 'f32'], ['roam', 'u32'], ['screen_factor', 'f32'],
 	['min_size', 'f32'], ['max_size', 'f32'], ['food_offset', 'f32'], ['budget', 'u32'], ['claim_crowd', 'f32'],
 	['plant_growth', 'f32'], ['plant_mate_size', 'f32'], ['plant_spread', 'f32'], ['plant_scatter', 'f32'], ['model', 'u32'], ['rehue', 'f32'],
+	['size_unit', 'f32'],
 	['species', SPECIES, 3],
 ]);
 
@@ -309,8 +310,8 @@ export const SETTINGS = [
 	{ id: 'animalFear', group: 'Animals', label: 'Fear distance (px)', def: 73, min: 0, breed: [0, 128] },
 	{ id: 'predatorChase', group: 'Predators', label: 'Chase limit (frames, 0 never)', def: 300, min: 0, step: 1, breed: [60, 1200] },
 	{ id: 'startSize', group: 'Evolution', label: 'Start size', def: 1, apply: 'restart', min: 0.1, step: 0.1, breed: [0.1, 10] },
-	{ id: 'minSize', group: 'Evolution', label: 'Min size', def: 0.1, min: 0.1, step: 0.1, breed: [0.1, 1.1] },
-	{ id: 'maxSize', group: 'Evolution', label: 'Max size', def: 1.1, min: 0.1, step: 0.1, breed: [1.1, 10] },
+	{ id: 'minSize', group: 'Evolution', label: 'Min size (× start)', def: 0.1, min: 0.1, step: 0.1, breed: [0.1, 1.1] },
+	{ id: 'maxSize', group: 'Evolution', label: 'Max size (× start)', def: 1.1, min: 0.1, step: 0.1, breed: [1.1, 10] },
 	{ id: 'foodHueOffset', group: 'Evolution', label: 'Food hue offset (°)', def: 120, options: [120, 180] },
 	{ id: 'breed', group: 'Breeding', label: 'Breed settings', def: false },
 	{ id: 'resolution', group: 'Rendering', label: 'Resolution', def: 1, apply: 'resize', min: 0.1, max: 1, step: 0.1, breed: [0.1, 1] },
@@ -1117,7 +1118,7 @@ fn plant_child(o: Org, r: ptr<function, u32>) -> Org {
   if (rand(r) < params.plant_scatter) {
     c.pos = vec2f(rand(r), rand(r)) * params.world;
   } else {
-    let d = max(o.size, params.screen_factor * 4.0);
+    let d = max(o.size / params.size_unit, params.screen_factor * 4.0);
     c.pos = wrap(o.pos + (vec2f(rand(r), rand(r)) * 2.0 - 1.0) * params.plant_spread * d);
   }
   let size = mutate_size(o.max_size, sp.size_mut, r);
@@ -1327,8 +1328,10 @@ fn main(@builtin(global_invocation_id) g: vec3u) {
     aim = focus_pos;
   } else {
     let m = mass(SPECIES, o);
-    let thrust = sp.thrust * params.screen_factor;
-    let top = thrust / sp.drag;
+    // Strength grows with lean mass, so only a full belly slows a body down.
+    let thrust = sp.thrust * params.screen_factor * lean_mass(o);
+    let drag = sp.drag * lean_mass(o);
+    let top = thrust / drag;
     // Flat out when fleeing or chasing a partner; else slower past 1/4 full.
     let speed = select(top * min(1.0, full_energy * 0.25 / o.energy), top, fleeing || partnered);
     var want: vec2f;
@@ -1346,7 +1349,7 @@ fn main(@builtin(global_invocation_id) g: vec3u) {
       want = speed * sp.roam_share * vec2f(cos(h), sin(h));
     }
     var vel = o.vel;
-    let force = steer(&vel, want, m, thrust, sp.drag);
+    let force = steer(&vel, want, m, thrust, drag);
     // Work: the force over the distance its mean speed covers this frame.
     let mean_speed = (length(o.vel) + length(vel)) / 2.0;
     o.vel = vel;
@@ -1496,8 +1499,12 @@ function foodRange(v, p, preyFear) {
 	return Math.max(0, Math.min(v.radius - RANGE_MARGIN, Math.max(preyFear + RANGE_MARGIN, v[`${p}Range`])));
 }
 
-/** The Species rows: plants, animals, predators, in slot order. */
+/**
+ * The Species rows: plants, animals, predators, in slot order.
+ * Sizes count in start sizes, so a run at any start size lives as it would at 1.
+ */
 export function speciesRows(v) {
+	const unit = v.startSize;
 	const caps = [v.plantCap, v.animalCap, v.predatorCap];
 	const base = [0, caps[0], caps[0] + caps[1]];
 	const consumer = (s, p, preyFear, own) => ({
@@ -1508,7 +1515,7 @@ export function speciesRows(v) {
 		move_energy: v[`${p}MoveEnergy`], start_energy: v[`${p}StartEnergy`], bite: v[`${p}Bite`], max_energy: v[`${p}MaxEnergy`],
 		repro: v[`${p}Repro`], speed: v[`${p}Speed`], turn_radius: v[`${p}TurnRadius`], work_cost: v[`${p}WorkCost`], rest_cost: v[`${p}RestCost`],
 		hue_mut: v[`${p}HueMutation`], mate_hue: v[`${p}HueTolerance`], diet_hue: v[`${p}DietHue`],
-		size_mut: v[`${p}SizeMutation`], mate_size: v[`${p}SizeMutation`], diet_size: v[`${p}DietSize`],
+		size_mut: v[`${p}SizeMutation`] * unit, mate_size: v[`${p}SizeMutation`] * unit, diet_size: v[`${p}DietSize`] * unit,
 		// Energy is a share of max energy plus a fixed part; one is zero per model.
 		...(v.model === 'classic'
 			? { capacity: 0, start_share: 0, bite_share: 0, repro_share: 0 }
@@ -1517,7 +1524,7 @@ export function speciesRows(v) {
 	return [
 		{
 			...SPECIES.zero, base: 0, cap: caps[0], food: NONE, max_age: v.plantMaxAge, age_jitter: v.plantAgeJitter,
-			hue_mut: v.plantHueMutation, mate_hue: v.plantHueTolerance, size_mut: v.plantSizeMutation, mate_size: v.plantSizeTolerance,
+			hue_mut: v.plantHueMutation, mate_hue: v.plantHueTolerance, size_mut: v.plantSizeMutation * unit, mate_size: v.plantSizeTolerance * unit,
 		},
 		consumer(1, 'animal', 0, { food: 0, turn_sign: 1, mate_age: 1 / 8, age_jitter: 250, fear: v.animalFear, chase: 0 }),
 		consumer(2, 'predator', v.animalFear, { food: 1, turn_sign: -1, mate_age: 1 / 6, age_jitter: 500, fear: 0, chase: v.predatorChase }),
@@ -1533,7 +1540,7 @@ export function paramsFor(v, world, frame, seed) {
 		cells: grid[0] * grid[1],
 		total: species[2].base + species[2].cap,
 		radius: v.radius, roam: ROAMS[v.roam], screen_factor: screenFactor(world),
-		min_size: v.minSize, max_size: v.maxSize, food_offset: v.foodHueOffset, budget: v.searchBudget, claim_crowd: v.claimCrowd, model: MODELS[v.model], rehue: 0, species,
+		min_size: v.minSize * v.startSize, max_size: v.maxSize * v.startSize, size_unit: v.startSize, food_offset: v.foodHueOffset, budget: v.searchBudget, claim_crowd: v.claimCrowd, model: MODELS[v.model], rehue: 0, species,
 		plant_growth: v.plantGrowth / 100, plant_mate_size: v.plantMateSize, plant_spread: v.plantSpread, plant_scatter: v.plantScatter,
 	};
 }
@@ -1543,7 +1550,7 @@ export function seedPopulation(v, world, random = Math.random) {
 	const rows = speciesRows(v);
 	const sf = screenFactor(world);
 	const plantHue = Math.floor(random() * 360);
-	const clamp = (x) => Math.min(v.maxSize, Math.max(v.minSize, x));
+	const clamp = (x) => Math.min(v.maxSize * v.startSize, Math.max(v.minSize * v.startSize, x));
 	const size = (s) => clamp(v.startSize + random() * rows[s].size_mut * 2 - rows[s].size_mut);
 	const hue = (s) => (((plantHue + s * v.foodHueOffset + (random() - 0.5) * rows[s].hue_mut) % 360) + 360) % 360;
 	const at = () => [random() * world[0], random() * world[1]];
