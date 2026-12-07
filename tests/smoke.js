@@ -250,6 +250,15 @@ try {
 	await mouse('mousePressed', [380, 420], 1);
 	await mouse('mouseReleased', [380, 420], 0);
 	check(!(await page(`document.getElementById('panel').classList.contains('open')`)), 'a tap beside the panel closes it on a phone');
+	await page(`document.getElementById('panel').classList.add('open')`);
+	const [x, y] = await centre('close');
+	check(await page(`(() => {
+		const [p, c] = ['panel', 'close'].map((id) => document.getElementById(id).getBoundingClientRect());
+		return p.right - c.right < 16 && c.top - p.top < 16 && c.width >= 32 && c.height >= 32;
+	})()`), 'the close button sits in the panel\'s top-right corner, big enough to tap');
+	await mouse('mousePressed', [x, y], 1);
+	await mouse('mouseReleased', [x, y], 0);
+	check(!(await page(`document.getElementById('panel').classList.contains('open')`)), 'the close button closes the panel');
 	await send('Emulation.clearDeviceMetricsOverride');
 	check(errors.length === 0, `no exceptions ${errors.join('\n')}`);
 	const shot = await send('Page.captureScreenshot', { format: 'png' });

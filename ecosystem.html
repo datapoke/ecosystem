@@ -18,6 +18,9 @@
 		font: 14px/1.35 'Barlow Semi Condensed', 'Avenir Next Condensed', Bahnschrift, system-ui, sans-serif; font-variant-numeric: tabular-nums; }
 	#panel.open { display: block; }
 	#panel [hidden] { display: none; }
+	#panel .close { position: absolute; top: 6px; right: 6px; width: 36px; height: 36px; padding: 0; border: 0; color: var(--dim); }
+	#panel .close:hover { color: var(--ink); }
+	#panel .close svg { display: block; width: 16px; height: 16px; margin: auto; }
 	#panel fieldset { border: 0; border-top: 1px solid var(--rule); margin: 0; padding: 10px 0 8px; min-width: 0; }
 	#panel legend { padding: 0 8px 0 0; font-weight: 600; font-size: 15px; }
 	#panel .pairs { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); column-gap: 20px; }
@@ -79,6 +82,7 @@
 <body>
 <canvas id="ecosystem"></canvas>
 <div id="panel">
+	<button id="close" class="close" type="button" aria-label="Close settings"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 3l10 10M13 3L3 13" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button>
 	<div id="readout"></div>
 	<div class="bar"><button id="reset" type="button">Reset to defaults</button><button id="restart" type="button">Restart run</button><button id="resetBreeding" type="button">Reset breeding</button></div>
 	<form id="settings"></form>
@@ -2149,6 +2153,7 @@ class App {
 			this.renderer.setLook(this.values, this.scale);
 		});
 		dom.canvas.addEventListener('click', () => dom.panel.classList.toggle('open'));
+		dom.close.addEventListener('click', () => dom.panel.classList.remove('open'));
 		requestAnimationFrame((time) => this.frame(time));
 	}
 
@@ -2621,7 +2626,7 @@ async function start(dom) {
 if (globalThis.document) {
 	const $ = (id) => document.getElementById(id);
 	start({
-		canvas: $('ecosystem'), panel: $('panel'), form: $('settings'), readout: $('readout'),
+		canvas: $('ecosystem'), panel: $('panel'), close: $('close'), form: $('settings'), readout: $('readout'),
 		reset: $('reset'), restart: $('restart'), resetBreeding: $('resetBreeding'), overlay: $('overlay'), storage: () => localStorage, database: () => indexedDB,
 		hdr: matchMedia('(dynamic-range: high)'),
 	});
