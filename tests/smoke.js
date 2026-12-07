@@ -241,6 +241,16 @@ try {
 	await page(`document.getElementById('presetName').value = 'Default'`);
 	await click('presetDelete');
 	check((await options()).includes('Default'), 'a built-in preset cannot be deleted');
+	// On a phone the open panel leaves a strip of the simulation to tap it shut.
+	await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 3, mobile: true });
+	await sleep(500);
+	await page(`document.getElementById('panel').classList.add('open')`);
+	const edge = () => page(`document.getElementById('panel').getBoundingClientRect().right`);
+	check(390 - await edge() >= 44, `the panel leaves a tap target beside it on a phone: its right edge at ${await edge()} of 390`);
+	await mouse('mousePressed', [380, 420], 1);
+	await mouse('mouseReleased', [380, 420], 0);
+	check(!(await page(`document.getElementById('panel').classList.contains('open')`)), 'a tap beside the panel closes it on a phone');
+	await send('Emulation.clearDeviceMetricsOverride');
 	check(errors.length === 0, `no exceptions ${errors.join('\n')}`);
 	const shot = await send('Page.captureScreenshot', { format: 'png' });
 	const out = await Deno.makeTempFile({ suffix: '.png' });
