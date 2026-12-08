@@ -435,9 +435,9 @@ Deno.test('energy: a consumer with no thrust spends rest cost × mass; one accel
 });
 
 Deno.test('momentum: no behaviour applies more steering force than thrust', async () => {
-	// Hunting, a partner chase then keeping near, roaming and fleeing, under both roam modes, frame by frame.
-	for (const roam of ['spiral', 'wander']) {
-		const sim = await simWith(core, device, { ...SETTINGS, roam, animalFear: 30 }, [
+	// Hunting, a partner chase then keeping near, roaming and fleeing, all spiral, half and all wander, frame by frame.
+	for (const spiral of [100, 50, 0]) {
+		const sim = await simWith(core, device, { ...SETTINGS, spiral, animalFear: 30 }, [
 			[plant([60, 60])],
 			[
 				animal([20, 60]), animal([200, 60], { energy: 250 }), animal([215, 60], { sex: MALE, age: 5 }),
@@ -454,7 +454,7 @@ Deno.test('momentum: no behaviour applies more steering force than thrust', asyn
 				if (!a.alive || !b.alive || a.gen !== b.gen) continue;
 				const [m, lean] = [massOf(b), leanOf(b)];
 				const force = [0, 1].map((i) => m * (a.vel[i] - b.vel[i]) + SETTINGS.animalDrag * lean * a.vel[i]);
-				assert(Math.hypot(...force) <= SETTINGS.animalThrust * lean + 1e-4, `${roam}, animal ${k}, frame ${frame}: ${Math.hypot(...force)}`);
+				assert(Math.hypot(...force) <= SETTINGS.animalThrust * lean + 1e-4, `spiral ${spiral}%, animal ${k}, frame ${frame}: ${Math.hypot(...force)}`);
 			}
 			before = after;
 		}
@@ -616,15 +616,15 @@ Deno.test('rows: only predators give up a chase, and each consumer carries its o
 });
 
 Deno.test('roam: without prey, twin consumers spiral alike but wander apart, a little each frame', async () => {
-	const headings = async (roam) => {
+	const headings = async (spiral) => {
 		const twins = [animal([50, 50], { vel: [0.3, 0] }), animal([250, 150], { vel: [0.3, 0] })];
-		const sim = await simWith(core, device, { ...SETTINGS, roam }, [[], twins, []]);
+		const sim = await simWith(core, device, { ...SETTINGS, spiral }, [[], twins, []]);
 		await run(device, sim, ['grid', 'animals']);
 		return (await readOrgs(core, device, sim)).slice(40, 42).map((o) => heading(o.vel));
 	};
-	const [a, b] = await headings('spiral');
+	const [a, b] = await headings(100);
 	assert(a !== 0 && a === b, `${a} ${b}`);
-	const [c, d] = await headings('wander');
+	const [c, d] = await headings(0);
 	assert(c !== d && Math.abs(c) <= core.WANDER && Math.abs(d) <= core.WANDER, `${c} ${d}`);
 });
 

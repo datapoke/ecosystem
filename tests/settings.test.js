@@ -9,8 +9,8 @@ Deno.test('normalize: out-of-range numbers clamp, blanks keep the previous value
 	assertEquals(core.normalize(setting('radius'), '', 41), 41);
 	assertEquals(core.normalize(setting('foodHueOffset'), '120', 180), 120);
 	assertEquals(core.normalize(setting('foodHueOffset'), '400', 120), 120);
-	assertEquals(core.normalize(setting('roam'), 'wander', 'spiral'), 'wander');
-	assertEquals(core.normalize(setting('roam'), 'straight', 'wander'), 'wander');
+	assertEquals(core.normalize(setting('spiral'), '150', 30), 100);
+	assertEquals(core.normalize(setting('spiral'), '37.6', 30), 37);
 	assertEquals(core.normalize(setting('animalCap'), '1234.9', 7), 1234);
 	assertEquals(core.normalize(setting('searchBudget'), '40.7', 64), 40);
 	assertEquals(core.normalize(setting('plantCap'), '3000000', 7), setting('plantCap').max);
@@ -37,9 +37,14 @@ Deno.test('reset: defaults() holds every default, fresh each call, and resetting
 	assertEquals(core.changeEffect(changed, core.defaults()).has('restart'), true);
 });
 
-Deno.test('defaults: breeding off, a fade of 0.05 and an exposure of 1', () => {
+Deno.test('defaults: breeding off, a fade of 0.05, an exposure of 1 and roaming all wander', () => {
 	const d = core.defaults();
-	assertEquals([d.breed, d.fade, d.exposure], [false, 0.05, 1]);
+	assertEquals([d.breed, d.fade, d.exposure, d.spiral], [false, 0.05, 1, 0]);
+});
+
+Deno.test('dials: the spiral share is a slider read out as its wander and spiral percentages', () => {
+	assertEquals(setting('spiral').dial(30), '70 / 30');
+	assertEquals(setting('hueShift').dial(90), '90°');
 });
 
 Deno.test('apply stage: a change reports every effect its rows declare', () => {
@@ -50,7 +55,7 @@ Deno.test('apply stage: a change reports every effect its rows declare', () => {
 	assertEquals(effects({ ...d, radius: 37 }), ['live']);
 	assertEquals(effects({ ...d, startSize: 7.5 }), ['restart']);
 	assertEquals(effects({ ...d, foodHueOffset: 180 }), ['live']);
-	assertEquals(effects({ ...d, roam: 'spiral' }), ['live']);
+	assertEquals(effects({ ...d, spiral: 100 }), ['live']);
 	assertEquals(effects({ ...d, predatorCap: 77, resolution: 0.5, fade: 0.3 }), ['live', 'resize', 'restart']);
 	assertEquals(effects({ ...d }), []);
 });

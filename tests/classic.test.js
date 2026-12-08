@@ -113,16 +113,19 @@ Deno.test('classic turn: food inside the turning circle is reached, not orbited 
 });
 
 Deno.test('classic roam: without prey, twin consumers spiral alike but wander apart, a little each frame', async () => {
-	const headings = async (roam) => {
+	const headings = async (spiral) => {
 		const twins = [animal([50, 50], { vel: moving(0.5) }), animal([250, 150], { vel: moving(0.5) })];
-		const sim = await simWith(core, device, { ...SETTINGS, roam }, [[], twins, []]);
+		const sim = await simWith(core, device, { ...SETTINGS, spiral }, [[], twins, []]);
 		await run(device, sim, ['grid', 'animals']);
 		return (await readOrgs(core, device, sim)).slice(40, 42).map((o) => heading(o.vel));
 	};
-	const [a, b] = await headings('spiral');
+	const [a, b] = await headings(100);
 	assert(a !== 0 && a === b, `${a} ${b}`);
-	const [c, d] = await headings('wander');
+	const [c, d] = await headings(0);
 	assert(c !== d && Math.abs(c) <= core.WANDER && Math.abs(d) <= core.WANDER, `${c} ${d}`);
+	// Between, each turn is a blend: a quarter of the spiral's, three quarters of a drift.
+	const [e, f] = await headings(25);
+	for (const h of [e, f]) assert(e !== f && Math.abs(h - a / 4) <= 0.75 * core.WANDER + 1e-6, `${e} ${f} ${a}`);
 });
 
 Deno.test('classic seed: consumers start with the fixed starting energy and a rolled speed', () => {

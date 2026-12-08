@@ -38,7 +38,7 @@
 	#panel .stepper button { flex: 1; padding: 0; border: 0; border-radius: 2px; color: var(--dim); font-size: 7px; line-height: 1; }
 	#panel .stepper button:hover { color: var(--ink); background: var(--field); }
 	#panel input[type=range] { width: 130px; accent-color: var(--ink); }
-	#panel output { min-width: 4ch; text-align: right; color: var(--ink); }
+	#panel output { min-width: 4ch; text-align: right; white-space: nowrap; color: var(--ink); }
 	#panel button { padding: 3px 10px; background: none; border: 1px solid var(--rule); border-radius: 3px; cursor: pointer; }
 	#panel button:hover { border-color: var(--dim); }
 	#panel :focus-visible { outline: 2px solid var(--ink); outline-offset: 1px; }
@@ -184,7 +184,7 @@ export const SPECIES = layout('Species', [
 export const PARAMS = layout('Params', [
 	['world', 'vec2f'], ['frame', 'u32'], ['seed', 'u32'],
 	['grid', 'vec2u'], ['cells', 'u32'], ['total', 'u32'],
-	['radius', 'f32'], ['roam', 'u32'], ['screen_factor', 'f32'],
+	['radius', 'f32'], ['spiral', 'f32'], ['screen_factor', 'f32'],
 	['min_size', 'f32'], ['max_size', 'f32'], ['food_offset', 'f32'], ['budget', 'u32'], ['claim_crowd', 'f32'],
 	['plant_growth', 'f32'], ['plant_mate_size', 'f32'], ['plant_spread', 'f32'], ['plant_scatter', 'f32'], ['model', 'u32'], ['rehue', 'f32'],
 	['size_unit', 'f32'],
@@ -219,9 +219,6 @@ const CAPACITY_DEFAULT = globalThis.matchMedia?.('(pointer: coarse)').matches ? 
 /** Shader encodings of the stroke and colour options. */
 const STROKES = { dots: 0, segments: 1 };
 const COLOURS = { hunger: 0, solid: 1 };
-
-/** Shader encodings of how a consumer steers without prey. */
-const ROAMS = { spiral: 0, wander: 1 };
 
 /** Shader encodings of the simulation models: classic heading and speed, or force and mass. */
 const MODELS = { classic: 0, 'e=m*a': 1 };
@@ -282,7 +279,7 @@ const consumer = ({ prefix, group }, k) => CONSUMER.map(({ suffix, def, breed, u
 /**
  * Every setting, in panel order. `apply` says what a change does:
  * live (next frame, the default), restart (a new run) or resize (new render buffers).
- * A `dial` shows as a slider.
+ * A `dial` shows as a slider, its value read out by the function.
  * A `step` of 1 makes a setting a whole number. `breed` bounds what breeding may pick,
  * and `unlocked` lets breeding pick it by default.
  */
@@ -293,7 +290,7 @@ export const SETTINGS = [
 	{ id: 'radius', group: 'Behaviour', label: 'Sensing radius (px)', def: 128, min: 8, breed: [32, 256] },
 	{ id: 'searchBudget', group: 'Behaviour', label: 'Search budget (candidates)', def: 64, min: 1, step: 1, breed: [16, 256] },
 	{ id: 'claimCrowd', group: 'Behaviour', label: 'Claim below (candidates)', def: 16, min: 0, step: 1, breed: [1, 64] },
-	{ id: 'roam', group: 'Behaviour', label: 'Without prey', def: 'wander', options: Object.keys(ROAMS) },
+	{ id: 'spiral', group: 'Behaviour', label: 'Wander / spiral (%)', def: 0, min: 0, max: 100, step: 1, breed: [0, 100], dial: (v) => `${100 - v} / ${v}` },
 	{ id: 'model', group: 'Behaviour', label: 'Model', def: 'e=m*a', apply: 'restart', options: Object.keys(MODELS) },
 	{ id: 'speedCap', group: 'Behaviour', label: 'Bred top speed cap (px/frame)', def: 2, min: 0.1, step: 0.1, breed: [0.5, 10], model: 'e=m*a' },
 	{ id: 'plantMaxAge', group: 'Plants', label: 'Max age', def: 1600, min: 1, breed: [10, 10000] },
@@ -320,7 +317,7 @@ export const SETTINGS = [
 	{ id: 'speedScale', group: 'Rendering', label: 'Speed → width', def: 1, min: 0, step: 0.01, breed: [0.25, 4] },
 	{ id: 'blend', group: 'Rendering', label: 'Blend', def: 'additive', options: ['normal', 'additive'] },
 	{ id: 'colour', group: 'Rendering', label: 'Colour', def: 'hunger', options: Object.keys(COLOURS) },
-	{ id: 'hueShift', group: 'Rendering', label: 'Hue shift (°)', def: 0, min: 0, max: 359, step: 1, breed: [0, 359], dial: true },
+	{ id: 'hueShift', group: 'Rendering', label: 'Hue shift (°)', def: 0, min: 0, max: 359, step: 1, breed: [0, 359], dial: (v) => `${v}°` },
 	{ id: 'exposure', group: 'Rendering', label: 'Exposure', def: 1, min: 0, step: 0.1, breed: [0.1, 2] },
 	{ id: 'hdr', group: 'Rendering', label: 'HDR', def: true },
 	{ id: 'bloom', group: 'Rendering', label: 'Bloom', def: 1, min: 0, step: 0.0001, breed: [0, 2] },
@@ -1201,10 +1198,10 @@ fn heading(v: vec2f, r: ptr<function, u32>) -> f32 {
   return angle(v);
 }
 
-// A roamer's turn this frame: a random drift, or the spiral's at rate k.
+// A roamer's turn this frame: a random drift blended with the spiral's at rate k.
 fn roam_turn(fed: bool, k: f32, turn_sign: f32, r: ptr<function, u32>) -> f32 {
-  if (params.roam == ${ROAMS.wander}u) { return (rand(r) * 2.0 - 1.0) * ${WANDER}; }
-  return select(-1.0, 1.0, fed) * turn_sign * k * k;
+  let drift = (rand(r) * 2.0 - 1.0) * ${WANDER};
+  return mix(drift, select(-1.0, 1.0, fed) * turn_sign * k * k, params.spiral);
 }
 
 fn agent_child(o: Org, r: ptr<function, u32>) -> Org {
@@ -1542,7 +1539,7 @@ export function paramsFor(v, world, frame, seed) {
 		world, frame, seed, grid,
 		cells: grid[0] * grid[1],
 		total: species[2].base + species[2].cap,
-		radius: v.radius, roam: ROAMS[v.roam], screen_factor: screenFactor(world),
+		radius: v.radius, spiral: v.spiral / 100, screen_factor: screenFactor(world),
 		min_size: v.minSize * v.startSize, max_size: v.maxSize * v.startSize, size_unit: v.startSize, food_offset: v.foodHueOffset, budget: v.searchBudget, claim_crowd: v.claimCrowd, model: MODELS[v.model], rehue: 0, species,
 		plant_growth: v.plantGrowth / 100, plant_mate_size: v.plantMateSize, plant_spread: v.plantSpread, plant_scatter: v.plantScatter,
 	};
@@ -2412,7 +2409,7 @@ class App {
 			const value = document.createElement('output');
 			value.htmlFor = s.id;
 			control.append(value);
-			this.dials.set(s.id, value);
+			this.dials.set(s, value);
 		}
 		if (GENES.includes(s)) control.append(this.lockButton(s.id));
 		return control;
@@ -2567,7 +2564,7 @@ class App {
 			else if (input.tagName === 'BUTTON') input.textContent = input.value = String(this.values[id]);
 			else if (document.activeElement !== input) input.value = this.values[id];
 		}
-		for (const [id, value] of this.dials) value.value = `${this.values[id]}°`;
+		for (const [s, value] of this.dials) value.value = s.dial(this.values[s.id]);
 		for (const [id, lock] of this.locks) {
 			const locked = !this.values.unlocked.includes(id);
 			Object.assign(lock, { ariaPressed: String(locked),

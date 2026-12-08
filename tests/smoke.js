@@ -93,8 +93,8 @@ try {
 	check(await page(`document.getElementById('hueShift').type`) === 'range' && await value('hueShift') === '90', 'the hue shift is a dial');
 	await sleep(4000);
 	check(await count('Animals') > 0, `animals still eat at food hue offset 180: ${JSON.stringify(await readout())}`);
-	await set('roam', 'spiral');
-	check(await value('roam') === 'spiral', 'roaming switches to spiral');
+	await set('spiral', 100);
+	check(await page(`document.getElementById('spiral').type`) === 'range' && await value('spiral') === '100', 'roaming slides to all spiral');
 	// Each model keeps its own settings, run and breeding.
 	const shown = (id) => page(`document.getElementById('${id}').checkVisibility()`);
 	check(await shown('animalThrust') && !(await shown('animalSpeed')), 'e=m*a shows its own settings and hides classic\'s');
@@ -119,7 +119,7 @@ try {
 	await page(`document.getElementById('reset').click()`);
 	check(await value('model') === 'e=m*a', 'reset keeps the running model');
 	check(await value('predatorCap') === '100000', 'reset restores the default capacity');
-	check(await value('foodHueOffset') === '120' && await value('roam') === 'wander', 'reset restores food hue offset 120 and wander roaming');
+	check(await value('foodHueOffset') === '120' && await value('spiral') === '0', 'reset restores food hue offset 120 and wander roaming');
 	await tick('hdr');
 	check(!(await page(`document.getElementById('hdr').checked`)), 'HDR switches off');
 	await tick('hdr');
