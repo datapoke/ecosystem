@@ -123,9 +123,6 @@ Deno.test('classic roam: without prey, twin consumers spiral alike but wander ap
 	assert(a !== 0 && a === b, `${a} ${b}`);
 	const [c, d] = await headings(0);
 	assert(c !== d && Math.abs(c) <= core.WANDER && Math.abs(d) <= core.WANDER, `${c} ${d}`);
-	// Between, each turn is a blend: a quarter of the spiral's, three quarters of a drift.
-	const [e, f] = await headings(25);
-	for (const h of [e, f]) assert(e !== f && Math.abs(h - a / 4) <= 0.75 * core.WANDER + 1e-6, `${e} ${f} ${a}`);
 });
 
 Deno.test('classic seed: consumers start with the fixed starting energy and a rolled speed', () => {

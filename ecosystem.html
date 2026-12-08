@@ -196,7 +196,7 @@ export const ORG = layout('Org', [
 	['energy', 'f32'], ['age', 'f32'],
 	['max_age', 'f32'], ['size', 'f32'], ['max_size', 'f32'], ['hue', 'f32'],
 	['focus', 'u32'], ['focus_gen', 'u32'], ['gen', 'u32'], ['alive', 'u32'],
-	['sex', 'u32'], ['chase', 'u32'],
+	['sex', 'u32'], ['chase', 'u32'], ['roam', 'u32'],
 ]);
 
 export const DEATH = layout('Death', [
@@ -219,6 +219,9 @@ const CAPACITY_DEFAULT = globalThis.matchMedia?.('(pointer: coarse)').matches ? 
 /** Shader encodings of the stroke and colour options. */
 const STROKES = { dots: 0, segments: 1 };
 const COLOURS = { hunger: 0, solid: 1 };
+
+/** Shader encodings of a consumer's way of roaming, picked as it starts to roam and kept until it stops. */
+export const ROAMS = { none: 0, wander: 1, spiral: 2 };
 
 /** Shader encodings of the simulation models: classic heading and speed, or force and mass. */
 const MODELS = { classic: 0, 'e=m*a': 1 };
@@ -1198,10 +1201,10 @@ fn heading(v: vec2f, r: ptr<function, u32>) -> f32 {
   return angle(v);
 }
 
-// A roamer's turn this frame: a random drift blended with the spiral's at rate k.
-fn roam_turn(fed: bool, k: f32, turn_sign: f32, r: ptr<function, u32>) -> f32 {
-  let drift = (rand(r) * 2.0 - 1.0) * ${WANDER};
-  return mix(drift, select(-1.0, 1.0, fed) * turn_sign * k * k, params.spiral);
+// A roamer's turn this frame: a random drift, or the spiral's at rate k.
+fn roam_turn(roam: u32, fed: bool, k: f32, turn_sign: f32, r: ptr<function, u32>) -> f32 {
+  if (roam == ${ROAMS.wander}u) { return (rand(r) * 2.0 - 1.0) * ${WANDER}; }
+  return select(-1.0, 1.0, fed) * turn_sign * k * k;
 }
 
 fn agent_child(o: Org, r: ptr<function, u32>) -> Org {
@@ -1295,6 +1298,12 @@ fn main(@builtin(global_invocation_id) g: vec3u) {
   let stalking = hunting && fed && dist <= sp.range;
 
   let spiral = select(o.energy / full_energy, (bite - deficit) / bite, fed) / 4.0;
+  // A roamer picks wandering or spiraling as it starts to roam, and keeps it until it stops.
+  if ((fleeing || o.focus != NONE) && !stalking) {
+    o.roam = ${ROAMS.none}u;
+  } else if (o.roam == ${ROAMS.none}u) {
+    o.roam = select(${ROAMS.wander}u, ${ROAMS.spiral}u, rand(&r) < params.spiral);
+  }
   // The point a hunter must reach to eat, and how near.
   var aim = focus_pos + focus_vel;
   var reach = REACH;
@@ -1317,7 +1326,7 @@ fn main(@builtin(global_invocation_id) g: vec3u) {
         dir += clamp(atan2(sin(want - dir), cos(want - dir)), -turn, turn);
       }
     } else {
-      dir += roam_turn(fed, spiral, sp.turn_sign, &r);
+      dir += roam_turn(o.roam, fed, spiral, sp.turn_sign, &r);
     }
     o.vel = base * vec2f(cos(dir), sin(dir));
     o.prev = o.pos;
@@ -1345,7 +1354,7 @@ fn main(@builtin(global_invocation_id) g: vec3u) {
       if (!hunting) { closing = min(min(speed, sqrt(2.0 * thrust / m * dist)), dist); }
       want = focus_vel + d / max(dist, 1e-6) * closing;
     } else {
-      let h = heading(o.vel, &r) + roam_turn(fed, spiral, sp.turn_sign, &r);
+      let h = heading(o.vel, &r) + roam_turn(o.roam, fed, spiral, sp.turn_sign, &r);
       want = speed * sp.roam_share * vec2f(cos(h), sin(h));
     }
     var vel = o.vel;

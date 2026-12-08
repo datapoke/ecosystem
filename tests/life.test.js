@@ -483,8 +483,9 @@ Deno.test('defaults: a hungry predator runs down an animal fleeing from 20 px wi
 });
 
 // A hungry predator 30 px from an animal; neither moves, so the chase never ends in a meal.
+// Roaming at a tenth of top speed, the predator keeps its prey in range wherever it roams.
 const chased = async (frames) => {
-	const sim = await simWith(core, device, { ...SETTINGS, predatorChase: 5 }, [[], [animal([100, 130], { age: 5 })], [animal([100, 100], { hue: 230 })]]);
+	const sim = await simWith(core, device, { ...SETTINGS, predatorChase: 5, predatorRoamShare: 0.1 }, [[], [animal([100, 130], { age: 5 })], [animal([100, 100], { hue: 230 })]]);
 	const foci = [];
 	for (const f of frames) {
 		await run(device, sim, ['grid', 'predators'], f - sim.frame);
@@ -626,6 +627,30 @@ Deno.test('roam: without prey, twin consumers spiral alike but wander apart, a l
 	assert(a !== 0 && a === b, `${a} ${b}`);
 	const [c, d] = await headings(0);
 	assert(c !== d && Math.abs(c) <= core.WANDER && Math.abs(d) <= core.WANDER, `${c} ${d}`);
+});
+
+Deno.test('roam: each roamer picks wandering or spiraling by the slider\'s odds, and keeps it while it roams', async () => {
+	const roamers = Array.from({ length: 30 }, (_, k) => animal([12 * k + 6, 20 + 6 * k], { vel: [0.3, 0] }));
+	const sim = await simWith(core, device, { ...SETTINGS, spiral: 50 }, [[], roamers, []]);
+	await run(device, sim, ['grid', 'animals']);
+	const picks = (await readOrgs(core, device, sim)).slice(40, 70).map((o) => o.roam);
+	const { wander, spiral } = core.ROAMS;
+	assert(picks.includes(wander) && picks.includes(spiral) && picks.every((p) => p === wander || p === spiral), `${picks}`);
+	await run(device, sim, ['grid', 'animals'], 20);
+	assertEquals((await readOrgs(core, device, sim)).slice(40, 70).map((o) => o.roam), picks);
+});
+
+Deno.test('roam: a roamer forgets its pick on finding food, and picks again when it next roams', async () => {
+	// Seeded spiraling, at a slider that only ever picks wandering.
+	const sim = await simWith(core, device, { ...SETTINGS, spiral: 0 }, [
+		[plant([70, 60])], [animal([60, 60], { roam: core.ROAMS.spiral })], [],
+	]);
+	await run(device, sim, ['grid', 'plants', 'animals', 'commit']);
+	const hunter = (await readOrgs(core, device, sim))[40];
+	assertEquals([hunter.focus, hunter.roam], [0, core.ROAMS.none]);
+	await run(device, sim, ['grid', 'plants', 'animals', 'commit'], 40);
+	const [eaten, roamer] = await readOrgs(core, device, sim).then((orgs) => [orgs[0], orgs[40]]);
+	assertEquals([eaten.alive, roamer.focus, roamer.roam], [0, NONE, core.ROAMS.wander]);
 });
 
 Deno.test('wrap: steering and movement take the short way across the edges', async () => {
